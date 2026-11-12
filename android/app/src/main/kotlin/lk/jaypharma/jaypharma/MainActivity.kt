@@ -585,6 +585,9 @@ class MainActivity : FlutterActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        try {
+            stopLockTask()
+        } catch (e: Exception) {}
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         if (prefs.getBoolean(KEY_KIOSK, false)) {
             window.decorView.post {
@@ -595,14 +598,12 @@ class MainActivity : FlutterActivity() {
 
     override fun onResume() {
         super.onResume()
+        try {
+            stopLockTask()
+        } catch (e: Exception) {}
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         if (prefs.getBoolean(KEY_KIOSK, false)) {
             applyImmersiveFullScreen(true)
-            try {
-                startLockTask()
-            } catch (e: Exception) {
-                // Pinning might require device confirmation or root/admin
-            }
         }
     }
 
@@ -635,20 +636,20 @@ class MainActivity : FlutterActivity() {
                         )
                     }
                 }
+            }
+
+            @Suppress("DEPRECATION")
+            if (enable) {
+                window.decorView.systemUiVisibility = (
+                    View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                    or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                    or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                    or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                    or View.SYSTEM_UI_FLAG_FULLSCREEN
+                )
             } else {
-                @Suppress("DEPRECATION")
-                if (enable) {
-                    window.decorView.systemUiVisibility = (
-                        View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                        or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                        or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-                        or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                        or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                        or View.SYSTEM_UI_FLAG_FULLSCREEN
-                    )
-                } else {
-                    window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_VISIBLE
-                }
+                window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_VISIBLE
             }
         } catch (e: Exception) {
             android.util.Log.w("JayPharmaKiosk", "applyImmersiveFullScreen error: ${e.message}")
@@ -677,16 +678,10 @@ class MainActivity : FlutterActivity() {
             e.printStackTrace()
         }
 
-        // 3. Start or Stop Screen Pinning (Lock Task Mode)
+        // 3. Ensure Screen Pinning is disabled so Default Lock Screen & Power Menu (Long Press) work properly
         try {
-            if (enable) {
-                startLockTask()
-            } else {
-                stopLockTask()
-            }
-        } catch (e: Exception) {
-            e.printStackTrace()
-        }
+            stopLockTask()
+        } catch (e: Exception) {}
 
         return true
     }
