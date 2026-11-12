@@ -588,25 +588,25 @@ class MainActivity : FlutterActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        try {
-            stopLockTask()
-        } catch (e: Exception) {}
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         if (prefs.getBoolean(KEY_KIOSK, false)) {
             window.decorView.post {
                 applyImmersiveFullScreen(true)
+                try {
+                    startLockTask()
+                } catch (e: Exception) {}
             }
         }
     }
 
     override fun onResume() {
         super.onResume()
-        try {
-            stopLockTask()
-        } catch (e: Exception) {}
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         if (prefs.getBoolean(KEY_KIOSK, false)) {
             applyImmersiveFullScreen(true)
+            try {
+                startLockTask()
+            } catch (e: Exception) {}
         }
     }
 
@@ -659,6 +659,9 @@ class MainActivity : FlutterActivity() {
         if (isKiosk) {
             if (hasFocus) {
                 applyImmersiveFullScreen(true)
+                try {
+                    startLockTask()
+                } catch (e: Exception) {}
             } else {
                 val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
                 val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
@@ -737,10 +740,16 @@ class MainActivity : FlutterActivity() {
             e.printStackTrace()
         }
 
-        // 3. Ensure Screen Pinning is disabled so Default Lock Screen & Power Menu (Long Press) work properly
+        // 3. Screen Pinning (Lock Task Mode) - Locks down bottom bar, recent apps, and notification panel completely
         try {
-            stopLockTask()
-        } catch (e: Exception) {}
+            if (enable) {
+                startLockTask()
+            } else {
+                stopLockTask()
+            }
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
 
         return true
     }
