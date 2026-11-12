@@ -36,7 +36,7 @@ jobs:
       - name: Build Release APK
         run: |
           flutter build apk --release
-          cp build/app/outputs/flutter-apk/app-release.apk build/app/outputs/flutter-apk/JayPharma-v1.0.8-release.apk
+          cp build/app/outputs/flutter-apk/app-release.apk build/app/outputs/flutter-apk/JayPharma-v1.0.9-release.apk
 
       - name: Upload Build Failure Logs
         if: failure()
@@ -51,27 +51,28 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: app-release
-          path: build/app/outputs/flutter-apk/JayPharma-v1.0.8-release.apk
+          path: build/app/outputs/flutter-apk/JayPharma-v1.0.9-release.apk
 
       - name: Create or Update GitHub Release
         uses: softprops/action-gh-release@v2
         if: success()
         with:
           tag_name: latest
-          name: "JayPharma v1.0.8 (Build 9) - Fix SharedPreferences R8 NoSuchMethodError"
+          name: "JayPharma v1.0.9 (Build 10) - App Lock Kiosk Mode & Full Screen"
           body: |
-            ### JayPharma Mobile Application - v1.0.8 (Build 9)
-            - Upgraded shared_preferences_android to 2.5.4 resolving R8 NoSuchMethodError
-            - Added explicit ProGuard keep rules for Pigeon and SharedPreferencesApiRegistrar
-            - In-memory MAC address caching eliminating SharedPreferences dependencies during printing
-            - Chunked 1024-byte thermal buffer transfers preventing hardware overrun
+            ### JayPharma Mobile Application - v1.0.9 (Build 10)
+            - Dedicated App Lock (Kiosk Mode): Full Screen immersive sticky mode hiding system navigation & status bars
+            - Auto-Boot to JayPharma on tablet startup / restart via Kiosk Home Launcher and BootReceiver
+            - Locks down tablet to JayPharma preventing access to other apps and accidental exits
+            - In-app toggle to restore standard Android launcher & navigation whenever needed
+            - Bluetooth POS thermal receipt printing with RFCOMM SPP direct socket engine
             - Automated cloud build generated from commit `${{ github.sha }}`
             
             **Direct Download Links**:
-            - [Download JayPharma-v1.0.8-release.apk](https://github.com/${{ github.repository }}/releases/download/latest/JayPharma-v1.0.8-release.apk)
+            - [Download JayPharma-v1.0.9-release.apk](https://github.com/${{ github.repository }}/releases/download/latest/JayPharma-v1.0.9-release.apk)
             - [Download app-release.apk](https://github.com/${{ github.repository }}/releases/download/latest/app-release.apk)
           files: |
-            build/app/outputs/flutter-apk/JayPharma-v1.0.8-release.apk
+            build/app/outputs/flutter-apk/JayPharma-v1.0.9-release.apk
             build/app/outputs/flutter-apk/app-release.apk
           make_latest: true
         env:

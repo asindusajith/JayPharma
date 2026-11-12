@@ -29,6 +29,13 @@ class AppLockService {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setBool(_prefKeyKiosk, enable);
 
+      // Apply Flutter immersive full-screen mode
+      if (enable) {
+        await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+      } else {
+        await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+      }
+
       if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
         final methodName = enable ? 'enableAppLock' : 'disableAppLock';
         final bool? result = await _channel.invokeMethod<bool>(methodName);
@@ -39,6 +46,20 @@ class AppLockService {
       if (kDebugMode) print('setAppLockEnabled error: $e');
       return false;
     }
+  }
+
+  /// Re-apply Full Screen Immersive Mode
+  static Future<void> applyFullScreen(bool enable) async {
+    try {
+      if (enable) {
+        await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+      } else {
+        await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+      }
+      if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+        await _channel.invokeMethod('setFullScreen', {'enable': enable});
+      }
+    } catch (_) {}
   }
 
   /// Opens Android Home / Default Launcher Settings

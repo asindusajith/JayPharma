@@ -111,8 +111,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
             content: Text(
               enable
                   ? (isSi
-                      ? '🔒 App Lock සක්‍රීය කරන ලදී! Device එක JayPharma වලට Lock කර ඇත.'
-                      : '🔒 App Lock activated! Device is now locked to JayPharma.')
+                      ? '🔒 App Lock සක්‍රීය කරන ලදී! Full Screen තත්වය ක්‍රියාත්මකයි.'
+                      : '🔒 App Lock activated! Full Screen mode active.')
                   : (isSi
                       ? '🔓 App Lock අක්‍රිය කරන ලදී. සාමාන්‍ය Device Access ලබා දෙන ලදී.'
                       : '🔓 App Lock deactivated. Normal device access restored.'),
@@ -121,9 +121,90 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
         );
       }
+
+      // When enabling App Lock, guide user to set JayPharma as default Home Launcher
+      if (enable && mounted && !kIsWeb) {
+        await _showSetHomeLauncherPrompt(context, lang);
+      }
     } finally {
       if (mounted) setState(() => _isTogglingAppLock = false);
     }
+  }
+
+  Future<void> _showSetHomeLauncherPrompt(BuildContext context, String lang) async {
+    final isSi = lang == 'si';
+    await showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: Row(
+          children: [
+            const Icon(Icons.home_work_rounded, color: Color(0xFF16A34A), size: 24),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                isSi ? 'පියවර 2: Default Home Launcher එක සකසන්න' : 'Step 2: Set Default Home Launcher',
+                style: GoogleFonts.inter(fontSize: 15, fontWeight: FontWeight.bold),
+              ),
+            ),
+          ],
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              isSi
+                  ? 'Tablet එක On කළ සැනින් JayPharma විවෘත වීමට සහ Home button එකෙන් වෙනත් Apps වෙත යාම වැළැක්වීමට:\n\n1. පහත "Home Settings විවෘත කරන්න" ඔබන්න.\n2. Default Home App ලැයිස්තුවෙන් "Jay Pharma" තෝරා "Always" ලබා දෙන්න.'
+                  : 'To ensure JayPharma opens automatically whenever the tablet is powered ON and prevent leaving via the Home button:\n\n1. Tap "Open Home Settings" below.\n2. Select "Jay Pharma" as the Default Home App and tap "Always".',
+              style: GoogleFonts.inter(fontSize: 12.5, height: 1.4),
+            ),
+            const SizedBox(height: 12),
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: const Color(0xFFF0FDF4),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: const Color(0xFFBBF7D0)),
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.check_circle_outline, color: Color(0xFF16A34A), size: 18),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      isSi
+                          ? 'App Lock එක Settings වෙතින් OFF කළ සැනින් නැවත සාමාන්‍ය Home screen එක ක්‍රියාත්මක වේ.'
+                          : 'Turning App Lock OFF in Settings will instantly restore your normal Home screen.',
+                      style: GoogleFonts.inter(fontSize: 11, color: const Color(0xFF14532D)),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: Text(isSi ? 'පසුව සකසන්න' : 'Later'),
+          ),
+          ElevatedButton.icon(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFF16A34A),
+              foregroundColor: Colors.white,
+            ),
+            icon: const Icon(Icons.settings, size: 16),
+            label: Text(isSi ? 'Home Settings විවෘත කරන්න' : 'Open Home Settings'),
+            onPressed: () {
+              Navigator.pop(ctx);
+              AppLockService.openHomeSettings();
+            },
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> _loadBluetoothPrinters({bool requestPerm = true}) async {
@@ -1057,7 +1138,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                     style: GoogleFonts.inter(fontSize: 14, fontWeight: FontWeight.bold, color: AppTheme.textDark),
                                   ),
                                   Text(
-                                    'Installed: v1.0.8 (Build 9) • Direct Bluetooth ESC/POS',
+                                    'Installed: v1.0.9 (Build 10) • Kiosk Lock & Bluetooth POS',
                                     style: GoogleFonts.inter(fontSize: 11, color: AppTheme.textMuted),
                                   ),
                                 ],
@@ -1068,8 +1149,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         const SizedBox(height: 12),
                         Text(
                           lang == 'si'
-                              ? 'Git push කළ පසු නවතම APK එක GitHub මඟින් ස්වයංක්‍රීයව Build වේ. පහත බටනය මඟින් නවතම APK එක (JayPharma-v1.0.8-release.apk) ඕනෑම වේලාවක බාගත කර ස්ථාපනය කළ හැක.'
-                              : 'Whenever code is pushed to GitHub, the latest release APK is automatically compiled in the cloud. Tap below to download the latest JayPharma-v1.0.8-release.apk.',
+                              ? 'Git push කළ පසු නවතම APK එක GitHub මඟින් ස්වයංක්‍රීයව Build වේ. පහත බටනය මඟින් නවතම APK එක (JayPharma-v1.0.9-release.apk) ඕනෑම වේලාවක බාගත කර ස්ථාපනය කළ හැක.'
+                              : 'Whenever code is pushed to GitHub, the latest release APK is automatically compiled in the cloud. Tap below to download the latest JayPharma-v1.0.9-release.apk.',
                           style: GoogleFonts.inter(fontSize: 12, color: AppTheme.textDark, height: 1.4),
                         ),
                         const SizedBox(height: 12),
@@ -1078,7 +1159,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           child: ElevatedButton.icon(
                             icon: const Icon(Icons.download_rounded, size: 18),
                             label: Text(
-                              lang == 'si' ? 'නවතම APK එක බාගත කරන්න (v1.0.8 Build 9)' : 'Download Latest APK (v1.0.8 Build 9)',
+                              lang == 'si' ? 'නවතම APK එක බාගත කරන්න (v1.0.9 Build 10)' : 'Download Latest APK (v1.0.9 Build 10)',
                               style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
                             ),
                             style: ElevatedButton.styleFrom(
@@ -1088,7 +1169,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                             ),
                             onPressed: () async {
-                              final githubUrl = 'https://github.com/asindusajith/JayPharma/releases/download/latest/JayPharma-v1.0.8-release.apk';
+                              final githubUrl = 'https://github.com/asindusajith/JayPharma/releases/download/latest/JayPharma-v1.0.9-release.apk';
                               final fallbackGithubUrl = 'https://github.com/asindusajith/JayPharma/releases/download/latest/app-release.apk';
                               final localWifiUrl = 'http://192.168.1.18:8090/JayPharma-release.apk';
                               final serverApkUrl = '${appState.apiBaseUrl}/app/download-apk';

@@ -66,8 +66,13 @@ class _LoginScreenState extends State<LoginScreen> {
     final appState = Provider.of<AppState>(context);
     final lang = appState.currentLanguage;
 
-    return Scaffold(
-      body: Container(
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, result) {
+        // Prevent back press from exiting app or returning to Android launcher
+      },
+      child: Scaffold(
+        body: Container(
         width: double.infinity,
         height: double.infinity,
         decoration: const BoxDecoration(
@@ -377,6 +382,7 @@ class _LoginScreenState extends State<LoginScreen> {
           ),
         ),
       ),
+    ),
     );
   }
 

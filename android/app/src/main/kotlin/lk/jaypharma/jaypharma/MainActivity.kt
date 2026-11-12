@@ -15,7 +15,11 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Bundle
 import android.provider.Settings
+import android.view.View
+import android.view.WindowInsets
+import android.view.WindowInsetsController
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import io.flutter.embedding.android.FlutterActivity
@@ -123,6 +127,13 @@ class MainActivity : FlutterActivity() {
                 }
                 "openHomeSettings" -> {
                     openHomeSettings()
+                    result.success(true)
+                }
+                "setFullScreen" -> {
+                    val enable = call.argument<Boolean>("enable") ?: true
+                    runOnUiThread {
+                        applyImmersiveFullScreen(enable)
+                    }
                     result.success(true)
                 }
                 else -> result.notImplemented()
@@ -572,10 +583,21 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        if (prefs.getBoolean(KEY_KIOSK, false)) {
+            window.decorView.post {
+                applyImmersiveFullScreen(true)
+            }
+        }
+    }
+
     override fun onResume() {
         super.onResume()
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         if (prefs.getBoolean(KEY_KIOSK, false)) {
+            applyImmersiveFullScreen(true)
             try {
                 startLockTask()
             } catch (e: Exception) {
@@ -584,11 +606,65 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            if (prefs.getBoolean(KEY_KIOSK, false)) {
+                applyImmersiveFullScreen(true)
+            }
+        }
+    }
+
+    private fun applyImmersiveFullScreen(enable: Boolean) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val controller = window.insetsController
+                if (controller != null) {
+                    if (enable) {
+                        controller.hide(
+                            WindowInsets.Type.statusBars() or
+                            WindowInsets.Type.navigationBars()
+                        )
+                        controller.systemBarsBehavior =
+                            WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    } else {
+                        controller.show(
+                            WindowInsets.Type.statusBars() or
+                            WindowInsets.Type.navigationBars()
+                        )
+                    }
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                if (enable) {
+                    window.decorView.systemUiVisibility = (
+                        View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                        or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                        or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                        or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                        or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                        or View.SYSTEM_UI_FLAG_FULLSCREEN
+                    )
+                } else {
+                    window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_VISIBLE
+                }
+            }
+        } catch (e: Exception) {
+            android.util.Log.w("JayPharmaKiosk", "applyImmersiveFullScreen error: ${e.message}")
+        }
+    }
+
     private fun setKioskMode(enable: Boolean): Boolean {
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit().putBoolean(KEY_KIOSK, enable).apply()
 
-        // 1. Enable or Disable Home Launcher component alias
+        // 1. Apply Full Screen Immersive Sticky immediately on UI thread
+        runOnUiThread {
+            applyImmersiveFullScreen(enable)
+        }
+
+        // 2. Enable or Disable Home Launcher component alias
         try {
             val component = ComponentName(this, "lk.jaypharma.jaypharma.KioskHomeLauncher")
             val state = if (enable) {
@@ -601,7 +677,7 @@ class MainActivity : FlutterActivity() {
             e.printStackTrace()
         }
 
-        // 2. Start or Stop Screen Pinning (Lock Task Mode)
+        // 3. Start or Stop Screen Pinning (Lock Task Mode)
         try {
             if (enable) {
                 startLockTask()
@@ -617,20 +693,26 @@ class MainActivity : FlutterActivity() {
 
     private fun openHomeSettings() {
         try {
-            val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)
-            } else {
-                Intent(Settings.ACTION_HOME_SETTINGS)
-            }
+            val intent = Intent(Settings.ACTION_HOME_SETTINGS)
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             startActivity(intent)
         } catch (e: Exception) {
             try {
-                val intent = Intent(Settings.ACTION_SETTINGS)
+                val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)
+                } else {
+                    Intent(Settings.ACTION_SETTINGS)
+                }
                 intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 startActivity(intent)
             } catch (e2: Exception) {
-                e2.printStackTrace()
+                try {
+                    val intent = Intent(Settings.ACTION_SETTINGS)
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    startActivity(intent)
+                } catch (e3: Exception) {
+                    e3.printStackTrace()
+                }
             }
         }
     }
