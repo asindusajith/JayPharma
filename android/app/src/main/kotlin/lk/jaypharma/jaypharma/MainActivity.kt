@@ -1,6 +1,7 @@
 package lk.jaypharma.jaypharma
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
@@ -21,6 +22,7 @@ import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
+@SuppressLint("MissingPermission")
 class MainActivity : FlutterActivity() {
     private val KIOSK_CHANNEL = "com.jaypharma.app/kiosk"
     private val BT_CHANNEL = "com.jaypharma.app/bluetooth"
@@ -32,6 +34,45 @@ class MainActivity : FlutterActivity() {
     private var printerSocket: BluetoothSocket? = null
     private var printerOutputStream: OutputStream? = null
     private var connectedAddress: String? = null
+
+    /**
+     * Resilient 4-stage socket connection engine for thermal printers (MTP, POS, RPP, Rongta, etc.)
+     */
+    private fun openSocketToDevice(device: BluetoothDevice): BluetoothSocket? {
+        val sppUuid = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
+
+        // 1. Channel 1 Insecure Reflection (Most reliable for MTP-3 / portable Chinese POS printers)
+        try {
+            val m = device.javaClass.getMethod("createInsecureRfcommSocket", Int::class.javaPrimitiveType)
+            val s = m.invoke(device, 1) as BluetoothSocket
+            s.connect()
+            if (s.isConnected) return s
+        } catch (e: Exception) {}
+
+        // 2. Channel 1 Secure Reflection
+        try {
+            val m = device.javaClass.getMethod("createRfcommSocket", Int::class.javaPrimitiveType)
+            val s = m.invoke(device, 1) as BluetoothSocket
+            s.connect()
+            if (s.isConnected) return s
+        } catch (e: Exception) {}
+
+        // 3. Standard Insecure SPP UUID
+        try {
+            val s = device.createInsecureRfcommSocketToServiceRecord(sppUuid)
+            s.connect()
+            if (s.isConnected) return s
+        } catch (e: Exception) {}
+
+        // 4. Standard Secure SPP UUID
+        try {
+            val s = device.createRfcommSocketToServiceRecord(sppUuid)
+            s.connect()
+            if (s.isConnected) return s
+        } catch (e: Exception) {}
+
+        return null
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -100,12 +141,12 @@ class MainActivity : FlutterActivity() {
                             val devName = try {
                                 val n = dev.name
                                 if (!n.isNullOrBlank()) n else "Bluetooth Device"
-                            } catch (_: Exception) {
+                            } catch (e: Exception) {
                                 "Bluetooth Device"
                             }
                             val devAddr = try {
                                 dev.address ?: ""
-                            } catch (_: Exception) {
+                            } catch (e: Exception) {
                                 ""
                             }
                             if (devAddr.isNotBlank()) {
@@ -130,7 +171,7 @@ class MainActivity : FlutterActivity() {
                         // 1. Bonded devices first
                         try {
                             adapter?.bondedDevices?.forEach { dev ->
-                                val n = try { dev.name?.takeIf { it.isNotBlank() } ?: "Bluetooth Device" } catch (_: Exception) { "Bluetooth Device" }
+                                val n = try { dev.name?.takeIf { it.isNotBlank() } ?: "Bluetooth Device" } catch (e: Exception) { "Bluetooth Device" }
                                 val addr = dev.address
                                 if (!addr.isNullOrBlank() && list.none { it["address"] == addr }) {
                                     list.add(mapOf("name" to n, "address" to addr))
@@ -153,7 +194,7 @@ class MainActivity : FlutterActivity() {
                                             intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
                                         }
                                         if (dev != null) {
-                                            val name = try { dev.name?.takeIf { it.isNotBlank() } ?: "Nearby Printer" } catch (_: Exception) { "Nearby Printer" }
+                                            val name = try { dev.name?.takeIf { it.isNotBlank() } ?: "Nearby Printer" } catch (e: Exception) { "Nearby Printer" }
                                             val addr = dev.address
                                             if (!addr.isNullOrBlank() && list.none { it["address"] == addr } && discovered.none { it["address"] == addr }) {
                                                 discovered.add(mapOf("name" to name, "address" to addr))
@@ -170,7 +211,7 @@ class MainActivity : FlutterActivity() {
                                         val name = try {
                                             val rawName = dev.name ?: scanResult.scanRecord?.deviceName
                                             if (!rawName.isNullOrBlank()) rawName else "BLE Printer"
-                                        } catch (_: Exception) { "BLE Printer" }
+                                        } catch (e: Exception) { "BLE Printer" }
                                         val addr = dev.address
                                         if (!addr.isNullOrBlank() && list.none { it["address"] == addr } && discovered.none { it["address"] == addr }) {
                                             discovered.add(mapOf("name" to name, "address" to addr))
@@ -182,7 +223,7 @@ class MainActivity : FlutterActivity() {
                             try {
                                 registerReceiver(receiver, IntentFilter(BluetoothDevice.ACTION_FOUND))
                                 receiverRegistered = true
-                                try { adapter.cancelDiscovery() } catch (_: Exception) {}
+                                try { adapter.cancelDiscovery() } catch (e: Exception) {}
                                 adapter.startDiscovery()
                             } catch (e: Exception) {
                                 android.util.Log.w("JayPharmaBT", "startDiscovery failed: ${e.message}")
@@ -199,17 +240,17 @@ class MainActivity : FlutterActivity() {
                             android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
                                 try {
                                     adapter.cancelDiscovery()
-                                } catch (_: Exception) {}
+                                } catch (e: Exception) {}
                                 if (receiverRegistered) {
                                     try {
                                         unregisterReceiver(receiver)
-                                    } catch (_: Exception) {}
+                                    } catch (e: Exception) {}
                                 }
                                 try {
                                     if (leCallback != null) {
                                         adapter.bluetoothLeScanner?.stopScan(leCallback)
                                     }
-                                } catch (_: Exception) {}
+                                } catch (e: Exception) {}
 
                                 list.addAll(discovered)
                                 result.success(list)
@@ -286,36 +327,16 @@ class MainActivity : FlutterActivity() {
                                         return@Thread
                                     }
 
-                                    try { printerOutputStream?.close() } catch (_: Exception) {}
-                                    try { printerSocket?.close() } catch (_: Exception) {}
+                                    try { printerOutputStream?.close() } catch (e: Exception) {}
+                                    try { printerSocket?.close() } catch (e: Exception) {}
                                     printerSocket = null
                                     printerOutputStream = null
                                     connectedAddress = null
 
                                     val device = adapter.getRemoteDevice(targetAddress)
-                                    try { adapter.cancelDiscovery() } catch (_: Exception) {}
+                                    try { adapter.cancelDiscovery() } catch (e: Exception) {}
 
-                                    var socket: BluetoothSocket? = null
-                                    // Stage 1: Standard SPP UUID
-                                    try {
-                                        val sppUuid = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
-                                        socket = device.createRfcommSocketToServiceRecord(sppUuid)
-                                        socket.connect()
-                                    } catch (_: Exception) {
-                                        socket = null
-                                    }
-
-                                    // Stage 2: Direct Channel 1 Reflection (Universal for portable ESC/POS thermal printers)
-                                    if (socket == null || !socket.isConnected) {
-                                        try {
-                                            val m = device.javaClass.getMethod("createRfcommSocket", Int::class.javaPrimitiveType)
-                                            socket = m.invoke(device, 1) as BluetoothSocket
-                                            socket.connect()
-                                        } catch (_: Exception) {
-                                            socket = null
-                                        }
-                                    }
-
+                                    val socket = openSocketToDevice(device)
                                     if (socket != null && socket.isConnected) {
                                         printerSocket = socket
                                         printerOutputStream = socket.outputStream
@@ -335,7 +356,7 @@ class MainActivity : FlutterActivity() {
                     try {
                         printerOutputStream?.close()
                         printerSocket?.close()
-                    } catch (_: Exception) {}
+                    } catch (e: Exception) {}
                     printerSocket = null
                     printerOutputStream = null
                     connectedAddress = null
@@ -381,8 +402,8 @@ class MainActivity : FlutterActivity() {
                                     printerOutputStream?.flush()
                                     success = true
                                 } catch (e: Exception) {
-                                    try { printerOutputStream?.close() } catch (_: Exception) {}
-                                    try { printerSocket?.close() } catch (_: Exception) {}
+                                    try { printerOutputStream?.close() } catch (ex: Exception) {}
+                                    try { printerSocket?.close() } catch (ex: Exception) {}
                                     printerSocket = null
                                     printerOutputStream = null
                                     connectedAddress = null
@@ -392,29 +413,9 @@ class MainActivity : FlutterActivity() {
                             // 2. Open new RFCOMM connection if not already written
                             if (!success) {
                                 val device = adapter.getRemoteDevice(targetAddress)
-                                try { adapter.cancelDiscovery() } catch (_: Exception) {}
+                                try { adapter.cancelDiscovery() } catch (e: Exception) {}
 
-                                var socket: BluetoothSocket? = null
-                                // Attempt 1: Standard SPP UUID
-                                try {
-                                    val sppUuid = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
-                                    socket = device.createRfcommSocketToServiceRecord(sppUuid)
-                                    socket.connect()
-                                } catch (e1: Exception) {
-                                    socket = null
-                                }
-
-                                // Attempt 2: Channel 1 Reflection (Universal for portable Chinese POS/MTP thermal printers)
-                                if (socket == null || !socket.isConnected) {
-                                    try {
-                                        val m = device.javaClass.getMethod("createRfcommSocket", Int::class.javaPrimitiveType)
-                                        socket = m.invoke(device, 1) as BluetoothSocket
-                                        socket.connect()
-                                    } catch (e2: Exception) {
-                                        socket = null
-                                    }
-                                }
-
+                                val socket = openSocketToDevice(device)
                                 if (socket != null && socket.isConnected) {
                                     val stream = socket.outputStream
                                     stream.write(rawBytes)
@@ -429,8 +430,8 @@ class MainActivity : FlutterActivity() {
                             }
                         } catch (e: Exception) {
                             android.util.Log.e("JayPharmaBT", "printRawBytes error: ${e.message}")
-                            try { printerOutputStream?.close() } catch (_: Exception) {}
-                            try { printerSocket?.close() } catch (_: Exception) {}
+                            try { printerOutputStream?.close() } catch (ex: Exception) {}
+                            try { printerSocket?.close() } catch (ex: Exception) {}
                             printerSocket = null
                             printerOutputStream = null
                             connectedAddress = null

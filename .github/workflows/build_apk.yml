@@ -35,8 +35,17 @@ jobs:
 
       - name: Build Release APK
         run: |
-          flutter build apk --release || { echo "Build failed, retrying with verbose to capture log:"; flutter build apk --release -v; exit 1; }
+          flutter build apk --release
           cp build/app/outputs/flutter-apk/app-release.apk build/app/outputs/flutter-apk/JayPharma-v1.0.5-release.apk
+
+      - name: Upload Build Failure Logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-failure-logs
+          path: |
+            build/app/reports/
+            build/reports/
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
