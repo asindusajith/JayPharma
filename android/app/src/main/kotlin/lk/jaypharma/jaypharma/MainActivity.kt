@@ -12,14 +12,17 @@ import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.app.KeyguardManager
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.provider.Settings
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
+import android.view.WindowManager
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import io.flutter.embedding.android.FlutterActivity
@@ -607,12 +610,71 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    override fun onPause() {
+        super.onPause()
+        blockExternalAppAccess()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        blockExternalAppAccess()
+    }
+
+    private fun blockExternalAppAccess() {
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        if (prefs.getBoolean(KEY_KIOSK, false)) {
+            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+            val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+            val isInteractive = pm?.isInteractive == true
+            val isKeyguard = km?.isKeyguardLocked == true
+
+            // If screen is on and keyguard is not active, user tried to open another app (e.g. Settings, Chrome)
+            if (isInteractive && !isKeyguard) {
+                val intent = Intent(this, MainActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                }
+                startActivity(intent)
+            }
+        }
+    }
+
+    private fun collapseStatusBar() {
+        try {
+            val statusBarService = getSystemService("statusbar")
+            val statusBarManager = Class.forName("android.app.StatusBarManager")
+            val collapse = statusBarManager.getMethod("collapsePanels")
+            collapse.invoke(statusBarService)
+        } catch (e: Exception) {
+            try {
+                @Suppress("DEPRECATION")
+                sendBroadcast(Intent(Intent.ACTION_CLOSE_SYSTEM_DIALOGS))
+            } catch (e2: Exception) {}
+        }
+    }
+
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) {
-            val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            if (prefs.getBoolean(KEY_KIOSK, false)) {
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val isKiosk = prefs.getBoolean(KEY_KIOSK, false)
+        if (isKiosk) {
+            if (hasFocus) {
                 applyImmersiveFullScreen(true)
+            } else {
+                val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+                val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+                val isInteractive = pm?.isInteractive == true
+                val isKeyguard = km?.isKeyguardLocked == true
+                // If notification shade is pulled down while screen is on and unlocked:
+                if (isInteractive && !isKeyguard) {
+                    window.decorView.postDelayed({
+                        val currentPm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+                        val currentKm = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+                        if (currentPm?.isInteractive == true && currentKm?.isKeyguardLocked == false) {
+                            collapseStatusBar()
+                            applyImmersiveFullScreen(true)
+                        }
+                    }, 150)
+                }
             }
         }
     }
@@ -620,26 +682,22 @@ class MainActivity : FlutterActivity() {
     private fun applyImmersiveFullScreen(enable: Boolean) {
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                window.setDecorFitsSystemWindows(!enable)
                 val controller = window.insetsController
                 if (controller != null) {
                     if (enable) {
-                        controller.hide(
-                            WindowInsets.Type.statusBars() or
-                            WindowInsets.Type.navigationBars()
-                        )
+                        controller.hide(WindowInsets.Type.systemBars())
                         controller.systemBarsBehavior =
                             WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
                     } else {
-                        controller.show(
-                            WindowInsets.Type.statusBars() or
-                            WindowInsets.Type.navigationBars()
-                        )
+                        controller.show(WindowInsets.Type.systemBars())
                     }
                 }
             }
 
             @Suppress("DEPRECATION")
             if (enable) {
+                window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
                 window.decorView.systemUiVisibility = (
                     View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
                     or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
@@ -649,6 +707,7 @@ class MainActivity : FlutterActivity() {
                     or View.SYSTEM_UI_FLAG_FULLSCREEN
                 )
             } else {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
                 window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_VISIBLE
             }
         } catch (e: Exception) {

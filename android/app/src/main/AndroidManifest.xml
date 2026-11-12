@@ -13,6 +13,7 @@
     <!-- Kiosk / Dedicated POS App Lock Permissions -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.REORDER_TASKS" />
+    <uses-permission android:name="android.permission.EXPAND_STATUS_BAR" />
 
     <application
         android:label="Jay Pharma"
