@@ -336,6 +336,7 @@ class MainActivity : FlutterActivity() {
                     val addr = call.argument<String>("address")
                     Thread {
                         var success = false
+                        var errorMsg = ""
                         try {
                             val bm = getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
                             val adapter = bm?.adapter ?: BluetoothAdapter.getDefaultAdapter()
@@ -351,8 +352,10 @@ class MainActivity : FlutterActivity() {
                                 }
 
                                 if (!targetAddress.isNullOrBlank()) {
-                                    if (printerSocket?.isConnected == true && connectedAddress == targetAddress && printerOutputStream != null) {
-                                        runOnUiThread { result.success(true) }
+                                    if (printerSocket?.isConnected == true && connectedAddress.equals(targetAddress, ignoreCase = true) && printerOutputStream != null) {
+                                        runOnUiThread {
+                                            result.success(mapOf("success" to true))
+                                        }
                                         return@Thread
                                     }
 
@@ -377,14 +380,26 @@ class MainActivity : FlutterActivity() {
                                         connectedAddress = targetAddress
                                         success = true
                                         android.util.Log.i("JayPharmaBT", "connectPrinter: Connected to $targetAddress")
+                                    } else {
+                                        errorMsg = "Could not establish RFCOMM socket to $targetAddress"
                                     }
+                                } else {
+                                    errorMsg = "Target printer MAC address is empty"
                                 }
+                            } else {
+                                errorMsg = "Bluetooth is turned OFF"
                             }
                         } catch (e: Exception) {
                             android.util.Log.e("JayPharmaBT", "connectPrinter error: ${e.message}")
+                            errorMsg = e.message ?: "Unknown connect error"
                             success = false
                         }
-                        runOnUiThread { result.success(success) }
+                        runOnUiThread {
+                            result.success(mapOf(
+                                "success" to success,
+                                "error" to errorMsg
+                            ))
+                        }
                     }.start()
                 }
                 "disconnectPrinter" -> {
@@ -401,17 +416,20 @@ class MainActivity : FlutterActivity() {
                     val addr = call.argument<String>("address")
                     val rawBytes = call.argument<ByteArray>("bytes")
                     if (rawBytes == null || rawBytes.isEmpty()) {
-                        result.success(false)
+                        result.success(mapOf("success" to false, "error" to "No data to print"))
                         return@setMethodCallHandler
                     }
 
                     Thread {
                         var success = false
+                        var errorMsg = ""
                         try {
                             val bm = getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
                             val adapter = bm?.adapter ?: BluetoothAdapter.getDefaultAdapter()
                             if (adapter == null || !adapter.isEnabled) {
-                                runOnUiThread { result.success(false) }
+                                runOnUiThread {
+                                    result.success(mapOf("success" to false, "error" to "Bluetooth is turned OFF"))
+                                }
                                 return@Thread
                             }
 
@@ -426,17 +444,27 @@ class MainActivity : FlutterActivity() {
                             }
 
                             if (targetAddress.isNullOrBlank()) {
-                                runOnUiThread { result.success(false) }
+                                runOnUiThread {
+                                    result.success(mapOf("success" to false, "error" to "No target printer MAC address found"))
+                                }
                                 return@Thread
                             }
 
-                            // 1. If existing socket is open to target address, write directly
-                            if (printerSocket?.isConnected == true && printerOutputStream != null && connectedAddress == targetAddress) {
+                            // 1. If existing socket is open to target address, write directly in chunks
+                            if (printerSocket?.isConnected == true && printerOutputStream != null && connectedAddress.equals(targetAddress, ignoreCase = true)) {
                                 try {
-                                    printerOutputStream?.write(rawBytes)
-                                    printerOutputStream?.flush()
+                                    val chunkSize = 1024
+                                    var offset = 0
+                                    val total = rawBytes.size
+                                    while (offset < total) {
+                                        val end = minOf(offset + chunkSize, total)
+                                        printerOutputStream?.write(rawBytes, offset, end - offset)
+                                        printerOutputStream?.flush()
+                                        offset = end
+                                        if (offset < total) Thread.sleep(15)
+                                    }
                                     success = true
-                                    android.util.Log.i("JayPharmaBT", "printRawBytes: wrote to cached socket")
+                                    android.util.Log.i("JayPharmaBT", "printRawBytes: wrote $total bytes to cached socket")
                                 } catch (e: Exception) {
                                     android.util.Log.w("JayPharmaBT", "printRawBytes: cached socket write failed: ${e.message}")
                                     try { printerOutputStream?.close() } catch (ex: Exception) {}
@@ -449,6 +477,12 @@ class MainActivity : FlutterActivity() {
 
                             // 2. Open new RFCOMM connection if not already written
                             if (!success) {
+                                try { printerOutputStream?.close() } catch (ex: Exception) {}
+                                try { printerSocket?.close() } catch (ex: Exception) {}
+                                printerSocket = null
+                                printerOutputStream = null
+                                connectedAddress = null
+
                                 val device = adapter.getRemoteDevice(targetAddress)
                                 try {
                                     if (adapter.isDiscovering) {
@@ -460,19 +494,30 @@ class MainActivity : FlutterActivity() {
                                 val socket = openSocketToDevice(device)
                                 if (socket != null && socket.isConnected) {
                                     val stream = socket.outputStream
-                                    stream.write(rawBytes)
-                                    stream.flush()
+                                    val chunkSize = 1024
+                                    var offset = 0
+                                    val total = rawBytes.size
+                                    while (offset < total) {
+                                        val end = minOf(offset + chunkSize, total)
+                                        stream.write(rawBytes, offset, end - offset)
+                                        stream.flush()
+                                        offset = end
+                                        if (offset < total) Thread.sleep(15)
+                                    }
 
                                     // Cache connection for instant successive prints
                                     printerSocket = socket
                                     printerOutputStream = stream
                                     connectedAddress = targetAddress
                                     success = true
-                                    android.util.Log.i("JayPharmaBT", "printRawBytes: wrote via new socket")
+                                    android.util.Log.i("JayPharmaBT", "printRawBytes: wrote $total bytes via new socket")
+                                } else {
+                                    errorMsg = "Could not open RFCOMM socket to $targetAddress"
                                 }
                             }
                         } catch (e: Exception) {
                             android.util.Log.e("JayPharmaBT", "printRawBytes error: ${e.message}")
+                            errorMsg = e.message ?: "Print failed"
                             try { printerOutputStream?.close() } catch (ex: Exception) {}
                             try { printerSocket?.close() } catch (ex: Exception) {}
                             printerSocket = null
@@ -480,7 +525,12 @@ class MainActivity : FlutterActivity() {
                             connectedAddress = null
                             success = false
                         }
-                        runOnUiThread { result.success(success) }
+                        runOnUiThread {
+                            result.success(mapOf(
+                                "success" to success,
+                                "error" to errorMsg
+                            ))
+                        }
                     }.start()
                 }
                 else -> result.notImplemented()

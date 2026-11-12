@@ -263,69 +263,81 @@ class EscPosReceiptBuilder {
 
   /// Builds a quick Test Print slip matching 80mm format
   static Future<List<int>> buildTestPrintBytes({bool is80mm = true}) async {
-    final profile = await CapabilityProfile.load();
-    final paperSize = is80mm ? PaperSize.mm80 : PaperSize.mm58;
-    final generator = Generator(paperSize, profile);
-    List<int> bytes = [];
-
-    // Pre-load and process logo image
-    img.Image? logoImage;
     try {
-      final byteData = await rootBundle.load('assets/images/jay_pharma_shield.png');
-      final rawBytes = byteData.buffer.asUint8List();
-      final decoded = img.decodeImage(rawBytes);
-      if (decoded != null) {
-        int minX = decoded.width, maxX = 0, minY = decoded.height, maxY = 0;
-        for (int y = 0; y < decoded.height; y++) {
-          for (int x = 0; x < decoded.width; x++) {
-            final pixel = decoded.getPixel(x, y);
-            if (pixel.a > 15) {
-              if (x < minX) minX = x;
-              if (x > maxX) maxX = x;
-              if (y < minY) minY = y;
-              if (y > maxY) maxY = y;
+      final profile = await CapabilityProfile.load();
+      final paperSize = is80mm ? PaperSize.mm80 : PaperSize.mm58;
+      final generator = Generator(paperSize, profile);
+      List<int> bytes = [];
+
+      // Initialize printer (ESC @)
+      bytes += [27, 64];
+
+      // Pre-load and process logo image
+      img.Image? logoImage;
+      try {
+        final byteData = await rootBundle.load('assets/images/jay_pharma_shield.png');
+        final rawBytes = byteData.buffer.asUint8List();
+        final decoded = img.decodeImage(rawBytes);
+        if (decoded != null) {
+          int minX = decoded.width, maxX = 0, minY = decoded.height, maxY = 0;
+          for (int y = 0; y < decoded.height; y++) {
+            for (int x = 0; x < decoded.width; x++) {
+              final pixel = decoded.getPixel(x, y);
+              if (pixel.a > 15) {
+                if (x < minX) minX = x;
+                if (x > maxX) maxX = x;
+                if (y < minY) minY = y;
+                if (y > maxY) maxY = y;
+              }
             }
           }
-        }
-        img.Image cropped = decoded;
-        if (maxX > minX && maxY > minY) {
-          cropped = img.copyCrop(decoded, x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1);
-        }
+          img.Image cropped = decoded;
+          if (maxX > minX && maxY > minY) {
+            cropped = img.copyCrop(decoded, x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1);
+          }
 
-        final targetWidth = is80mm ? 130 : 100;
-        final resized = img.copyResize(cropped, width: targetWidth);
-        final canvas = img.Image(width: resized.width, height: resized.height, numChannels: 4);
-        img.fill(canvas, color: img.ColorRgba8(255, 255, 255, 255));
-        img.compositeImage(canvas, resized);
-        logoImage = canvas;
+          final targetWidth = is80mm ? 120 : 90;
+          final resized = img.copyResize(cropped, width: targetWidth);
+          final canvas = img.Image(width: resized.width, height: resized.height, numChannels: 4);
+          img.fill(canvas, color: img.ColorRgba8(255, 255, 255, 255));
+          img.compositeImage(canvas, resized);
+          logoImage = canvas;
+        }
+      } catch (_) {}
+
+      if (logoImage != null) {
+        try {
+          bytes += generator.image(logoImage, align: PosAlign.center);
+          bytes += [27, 51, 8];
+        } catch (_) {}
       }
-    } catch (_) {}
 
-    if (logoImage != null) {
-      bytes += generator.image(logoImage, align: PosAlign.center);
-      bytes += [27, 51, 8];
+      bytes += generator.text(
+        'JAY PHARMA (PVT) LTD',
+        styles: const PosStyles(align: PosAlign.center, bold: true, height: PosTextSize.size1, width: PosTextSize.size1),
+      );
+      bytes += [27, 50];
+
+      bytes += generator.text('BLUETOOTH THERMAL PRINTER TEST', styles: const PosStyles(align: PosAlign.center));
+      bytes += generator.hr(ch: '-');
+      bytes += generator.text('Status      : CONNECTED OK');
+      bytes += generator.text('Paper Width : ${is80mm ? "80mm POS Thermal" : "58mm Portable"}');
+      bytes += generator.text('Date & Time : ${DateFormat('dd/MM/yyyy HH:mm:ss').format(DateTime.now())}');
+      bytes += generator.hr(ch: '-');
+      bytes += generator.text('*** TEST PRINT SUCCESSFUL ***', styles: const PosStyles(align: PosAlign.center, bold: true));
+      bytes += generator.text('Ready to print receipts.', styles: const PosStyles(align: PosAlign.center));
+      bytes += generator.feed(1);
+      bytes += generator.text('Developed By CeylonInnovation.com', styles: const PosStyles(align: PosAlign.center));
+      bytes += generator.text('Hotline 0114 758 900', styles: const PosStyles(align: PosAlign.center));
+      bytes += generator.feed(2);
+      bytes += [0x1d, 0x56, 0x01]; // Cut
+
+      return bytes;
+    } catch (_) {
+      // Guaranteed simple ESC/POS test sequence if capability profile or generator fails
+      final nowStr = DateFormat('dd/MM/yyyy HH:mm').format(DateTime.now());
+      final text = "\n\n   JAY PHARMA (PVT) LTD\n   --------------------\n   PRINTER TEST: OK\n   Date: $nowStr\n\n\n\n";
+      return [27, 64, ...text.codeUnits, 0x1d, 0x56, 0x01];
     }
-
-    bytes += generator.text(
-      'JAY PHARMA (PVT) LTD',
-      styles: const PosStyles(align: PosAlign.center, bold: true, height: PosTextSize.size1, width: PosTextSize.size1),
-    );
-    bytes += [27, 50];
-
-    bytes += generator.text('BLUETOOTH THERMAL PRINTER TEST', styles: const PosStyles(align: PosAlign.center));
-    bytes += generator.hr(ch: '-');
-    bytes += generator.text('Status      : CONNECTED OK');
-    bytes += generator.text('Paper Width : ${is80mm ? "80mm POS Thermal" : "58mm Portable"}');
-    bytes += generator.text('Date & Time : ${DateFormat('dd/MM/yyyy HH:mm:ss').format(DateTime.now())}');
-    bytes += generator.hr(ch: '-');
-    bytes += generator.text('*** TEST PRINT SUCCESSFUL ***', styles: const PosStyles(align: PosAlign.center));
-    bytes += generator.text('Ready to print receipts with official logo.', styles: const PosStyles(align: PosAlign.center));
-    bytes += generator.feed(1);
-    bytes += generator.text('Developed By CeylonInnovation.com', styles: const PosStyles(align: PosAlign.center));
-    bytes += generator.text('Hotline 0114 758 900', styles: const PosStyles(align: PosAlign.center));
-    bytes += generator.feed(1);
-    bytes += [0x1d, 0x56, 0x01];
-
-    return bytes;
   }
 }

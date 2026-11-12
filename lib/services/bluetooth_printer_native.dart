@@ -245,6 +245,8 @@ class BluetoothPrinterService {
     }
   }
 
+  static String? lastPrintError;
+
   /// Explicitly saves the selected printer to SharedPreferences so it persists across app restarts
   static Future<void> savePrinter(String mac, String name) async {
     try {
@@ -281,8 +283,9 @@ class BluetoothPrinterService {
       // 1. Attempt Native Android 4-stage connection (SPP UUID + Reflection Channel 1/2)
       if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
         try {
-          final bool? nativeSuccess = await _nativeBtChannel.invokeMethod<bool>('connectPrinter', {'address': cleanMac});
-          if (nativeSuccess == true) {
+          final dynamic rawRes = await _nativeBtChannel.invokeMethod('connectPrinter', {'address': cleanMac});
+          final bool nativeSuccess = (rawRes is Map && rawRes['success'] == true) || (rawRes is bool && rawRes == true);
+          if (nativeSuccess) {
             _connectedDevice = BluetoothPrinterDevice(
               name: name,
               address: cleanMac,
@@ -340,6 +343,7 @@ class BluetoothPrinterService {
 
   /// Sends raw ESC/POS bytes directly to the Bluetooth printer (Auto-connects if needed)
   static Future<bool> printBytes(List<int> bytes, {String? macAddress}) async {
+    lastPrintError = null;
     try {
       final savedPrinter = await getSavedPrinter();
       final targetMac = (macAddress != null && macAddress.trim().isNotEmpty)
@@ -348,6 +352,7 @@ class BluetoothPrinterService {
       final targetName = savedPrinter?.name ?? 'MTP-3_5F22';
 
       if (targetMac.isEmpty) {
+        lastPrintError = 'No printer MAC address available';
         if (kDebugMode) print('[printBytes] No target MAC address available');
         return false;
       }
@@ -355,22 +360,32 @@ class BluetoothPrinterService {
       // Persist target printer
       await savePrinter(targetMac, targetName);
 
-      // 1. Direct Native Android RFCOMM print (Fastest, direct socket with Channel 1 fallback)
+      // 1. Direct Native Android RFCOMM print (Fastest, direct socket with Channel 1/2 fallback)
       if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
         try {
-          final bool? nativeSuccess = await _nativeBtChannel.invokeMethod<bool>('printRawBytes', {
+          final dynamic rawRes = await _nativeBtChannel.invokeMethod('printRawBytes', {
             'address': targetMac,
             'bytes': Uint8List.fromList(bytes),
           });
-          if (nativeSuccess == true) {
+          if (rawRes is Map && rawRes['success'] == true) {
             _connectedDevice = BluetoothPrinterDevice(
               name: targetName,
               address: targetMac,
               isConnected: true,
             );
             return true;
+          } else if (rawRes is bool && rawRes == true) {
+            _connectedDevice = BluetoothPrinterDevice(
+              name: targetName,
+              address: targetMac,
+              isConnected: true,
+            );
+            return true;
+          } else if (rawRes is Map && rawRes['error'] != null) {
+            lastPrintError = rawRes['error'].toString();
           }
         } catch (e) {
+          lastPrintError = e.toString();
           if (kDebugMode) print('[NativePrint] error: $e');
         }
       }
@@ -393,14 +408,20 @@ class BluetoothPrinterService {
               isConnected: true,
             );
             return true;
+          } else {
+            lastPrintError ??= 'Plugin writeBytes failed';
           }
+        } else {
+          lastPrintError ??= 'Plugin connect failed';
         }
       } catch (e) {
+        lastPrintError ??= e.toString();
         if (kDebugMode) print('[PluginPrintFallback] error: $e');
       }
 
       return false;
     } catch (e) {
+      lastPrintError = e.toString();
       if (kDebugMode) print('printBytes error: $e');
       return false;
     }
