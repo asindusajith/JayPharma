@@ -98,13 +98,19 @@ class BluetoothPrinterService {
     return true;
   }
 
+  static Future<void> savePrinter(String mac, String name) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_prefKeyMac, mac);
+    await prefs.setString(_prefKeyName, name);
+  }
+
   static Future<bool> disconnect() async {
     _connectedDevice = null;
     return true;
   }
 
-  static Future<bool> printBytes(List<int> bytes) async {
-    if (kDebugMode) print('Stub: printed ${bytes.length} ESC/POS bytes');
+  static Future<bool> printBytes(List<int> bytes, {String? macAddress}) async {
+    if (kDebugMode) print('Stub: printed ${bytes.length} ESC/POS bytes to $macAddress');
     return true;
   }
 
@@ -122,7 +128,7 @@ class BluetoothPrinterService {
     return true;
   }
 
-  static Future<bool> printTestTicket({bool is80mm = true}) async {
+  static Future<bool> printTestTicket({String? macAddress, bool is80mm = true}) async {
     final pdfBytes = await ReceiptPrinterService.generateReceiptPdf(
       Receipt(
         manualReceiptNo: 'TEST-0001',

@@ -188,6 +188,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _connectToPrinter(BluetoothPrinterDevice device, String lang) async {
     setState(() => _isConnectingPrinter = true);
     try {
+      await BluetoothPrinterService.savePrinter(device.address, device.name);
       final success = await BluetoothPrinterService.connect(device.address, printerName: device.name);
       final isConn = success || await BluetoothPrinterService.isConnected();
       if (mounted) {
@@ -243,23 +244,42 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _runTestPrint(String lang) async {
     setState(() => _isPrintingTest = true);
     try {
-      final isConn = await BluetoothPrinterService.isConnected();
-      if (!isConn && _selectedPrinterDevice != null) {
-        await BluetoothPrinterService.connect(_selectedPrinterDevice!.address, printerName: _selectedPrinterDevice!.name);
+      final dev = _selectedPrinterDevice;
+      final targetMac = dev?.address;
+      final targetName = dev?.name ?? 'MTP-3_5F22';
+
+      if (targetMac != null && targetMac.isNotEmpty) {
+        await BluetoothPrinterService.savePrinter(targetMac, targetName);
       }
 
-      final success = await BluetoothPrinterService.printTestTicket(is80mm: _is80mm);
+      final success = await BluetoothPrinterService.printTestTicket(
+        macAddress: targetMac,
+        is80mm: _is80mm,
+      );
+
       if (mounted) {
+        if (success) {
+          setState(() {
+            _selectedPrinterDevice = _selectedPrinterDevice?.copyWith(isConnected: true);
+            if (targetMac != null) {
+              final idx = _pairedPrinters.indexWhere((p) => p.address == targetMac);
+              if (idx >= 0) {
+                _pairedPrinters[idx] = _pairedPrinters[idx].copyWith(isConnected: true);
+              }
+            }
+          });
+        }
+
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
               success
                   ? (lang == 'si'
-                      ? 'පරීක්ෂණ බිල්පත ${_selectedPrinterDevice?.name ?? "මුද්‍රණ යන්ත්‍රය"} වෙත සාර්ථකව යවන ලදී!'
-                      : 'Test print sent to ${_selectedPrinterDevice?.name ?? "Printer"} successfully!')
+                      ? 'පරීක්ෂණ බිල්පත ${_selectedPrinterDevice?.name ?? "මුද්‍රණ යන්ත්‍රය"} වෙත සාර්ථකව මුද්‍රණය විය!'
+                      : 'Test ticket printed to ${_selectedPrinterDevice?.name ?? "Printer"} successfully!')
                   : (lang == 'si'
-                      ? 'මුද්‍රණය අසාර්ථක විය. බ්ලූටූත් සම්බන්ධතාව පරීක්ෂා කරන්න.'
-                      : 'Print failed. Please verify Bluetooth connection.'),
+                      ? 'මුද්‍රණය අසාර්ථක විය. Bluetooth සහ Printer එක ON දැයි පරීක්ෂා කරන්න.'
+                      : 'Print failed. Please verify printer is ON and Bluetooth is connected.'),
             ),
             backgroundColor: success ? const Color(0xFF16A34A) : const Color(0xFFDC2626),
           ),
@@ -767,6 +787,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           onChanged: (device) {
                             if (device != null) {
                               setState(() => _selectedPrinterDevice = device);
+                              BluetoothPrinterService.savePrinter(device.address, device.name);
                               _connectToPrinter(device, lang);
                             }
                           },
@@ -1034,7 +1055,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                     style: GoogleFonts.inter(fontSize: 14, fontWeight: FontWeight.bold, color: AppTheme.textDark),
                                   ),
                                   Text(
-                                    'Installed: v1.0.5 (Build 6) • Direct Bluetooth ESC/POS',
+                                    'Installed: v1.0.6 (Build 7) • Direct Bluetooth ESC/POS',
                                     style: GoogleFonts.inter(fontSize: 11, color: AppTheme.textMuted),
                                   ),
                                 ],
@@ -1045,8 +1066,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         const SizedBox(height: 12),
                         Text(
                           lang == 'si'
-                              ? 'Git push කළ පසු නවතම APK එක GitHub මඟින් ස්වයංක්‍රීයව Build වේ. පහත බටනය මඟින් නවතම APK එක (JayPharma-v1.0.5-release.apk) ඕනෑම වේලාවක බාගත කර ස්ථාපනය කළ හැක.'
-                              : 'Whenever code is pushed to GitHub, the latest release APK is automatically compiled in the cloud. Tap below to download the latest JayPharma-v1.0.5-release.apk.',
+                              ? 'Git push කළ පසු නවතම APK එක GitHub මඟින් ස්වයංක්‍රීයව Build වේ. පහත බටනය මඟින් නවතම APK එක (JayPharma-v1.0.6-release.apk) ඕනෑම වේලාවක බාගත කර ස්ථාපනය කළ හැක.'
+                              : 'Whenever code is pushed to GitHub, the latest release APK is automatically compiled in the cloud. Tap below to download the latest JayPharma-v1.0.6-release.apk.',
                           style: GoogleFonts.inter(fontSize: 12, color: AppTheme.textDark, height: 1.4),
                         ),
                         const SizedBox(height: 12),
@@ -1055,7 +1076,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           child: ElevatedButton.icon(
                             icon: const Icon(Icons.download_rounded, size: 18),
                             label: Text(
-                              lang == 'si' ? 'නවතම APK එක බාගත කරන්න (v1.0.5 Build 6)' : 'Download Latest APK (v1.0.5 Build 6)',
+                              lang == 'si' ? 'නවතම APK එක බාගත කරන්න (v1.0.6 Build 7)' : 'Download Latest APK (v1.0.6 Build 7)',
                               style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
                             ),
                             style: ElevatedButton.styleFrom(
@@ -1065,7 +1086,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                             ),
                             onPressed: () async {
-                              final githubUrl = 'https://github.com/asindusajith/JayPharma/releases/download/latest/JayPharma-v1.0.5-release.apk';
+                              final githubUrl = 'https://github.com/asindusajith/JayPharma/releases/download/latest/JayPharma-v1.0.6-release.apk';
                               final fallbackGithubUrl = 'https://github.com/asindusajith/JayPharma/releases/download/latest/app-release.apk';
                               final localWifiUrl = 'http://192.168.1.18:8090/JayPharma-release.apk';
                               final serverApkUrl = '${appState.apiBaseUrl}/app/download-apk';

@@ -23,7 +23,7 @@ class BluetoothPrinterService {
     try {
       if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
         final bool? nativeHas = await _nativeBtChannel.invokeMethod<bool>('hasBluetoothPermissions');
-        if (nativeHas == true) return true;
+        if (nativeHas == false) return false;
       }
       return await PrintBluetoothThermal.isPermissionBluetoothGranted;
     } catch (_) {
@@ -37,8 +37,7 @@ class BluetoothPrinterService {
       if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
         await _nativeBtChannel.invokeMethod('requestBluetoothPermissions');
       }
-      final granted = await PrintBluetoothThermal.isPermissionBluetoothGranted;
-      return granted;
+      return await PrintBluetoothThermal.isPermissionBluetoothGranted;
     } catch (_) {
       return false;
     }
@@ -246,6 +245,17 @@ class BluetoothPrinterService {
     }
   }
 
+  /// Explicitly saves the selected printer to SharedPreferences so it persists across app restarts
+  static Future<void> savePrinter(String mac, String name) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_prefKeyMac, mac.trim());
+      if (name.trim().isNotEmpty) {
+        await prefs.setString(_prefKeyName, name.trim());
+      }
+    } catch (_) {}
+  }
+
   /// Connects directly to a printer using its MAC address
   static Future<bool> connect(String macAddress, {String? printerName}) async {
     final cleanMac = macAddress.trim();
@@ -260,25 +270,21 @@ class BluetoothPrinterService {
 
     _isConnecting = true;
     try {
-      // 1. Permanently save to SharedPreferences
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(_prefKeyMac, cleanMac);
-      if (printerName != null && printerName.isNotEmpty) {
-        await prefs.setString(_prefKeyName, printerName);
-      }
+      final name = (printerName != null && printerName.isNotEmpty) ? printerName : 'MTP-3_5F22';
+      await savePrinter(cleanMac, name);
 
-      // 2. Check if already connected
+      // Check if already connected
       if (await isConnected() && _connectedDevice?.address == cleanMac) {
         return true;
       }
 
-      // 3. Attempt Native Android 2-stage connection (SPP UUID + Channel 1 Reflection)
+      // 1. Attempt Native Android 4-stage connection (SPP UUID + Reflection Channel 1/2)
       if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
         try {
           final bool? nativeSuccess = await _nativeBtChannel.invokeMethod<bool>('connectPrinter', {'address': cleanMac});
           if (nativeSuccess == true) {
             _connectedDevice = BluetoothPrinterDevice(
-              name: (printerName != null && printerName.isNotEmpty) ? printerName : 'MTP-3_5F22',
+              name: name,
               address: cleanMac,
               isConnected: true,
             );
@@ -289,14 +295,14 @@ class BluetoothPrinterService {
         }
       }
 
-      // 4. Fallback to PrintBluetoothThermal plugin
+      // 2. Fallback to PrintBluetoothThermal plugin
       try {
         await PrintBluetoothThermal.disconnect;
-        await Future.delayed(const Duration(milliseconds: 200));
+        await Future.delayed(const Duration(milliseconds: 150));
         final pluginSuccess = await PrintBluetoothThermal.connect(macPrinterAddress: cleanMac);
         if (pluginSuccess || await PrintBluetoothThermal.connectionStatus) {
           _connectedDevice = BluetoothPrinterDevice(
-            name: (printerName != null && printerName.isNotEmpty) ? printerName : 'MTP-3_5F22',
+            name: name,
             address: cleanMac,
             isConnected: true,
           );
@@ -333,11 +339,21 @@ class BluetoothPrinterService {
   }
 
   /// Sends raw ESC/POS bytes directly to the Bluetooth printer (Auto-connects if needed)
-  static Future<bool> printBytes(List<int> bytes) async {
+  static Future<bool> printBytes(List<int> bytes, {String? macAddress}) async {
     try {
       final savedPrinter = await getSavedPrinter();
-      final targetMac = savedPrinter?.address ?? '';
+      final targetMac = (macAddress != null && macAddress.trim().isNotEmpty)
+          ? macAddress.trim()
+          : (savedPrinter?.address ?? '');
       final targetName = savedPrinter?.name ?? 'MTP-3_5F22';
+
+      if (targetMac.isEmpty) {
+        if (kDebugMode) print('[printBytes] No target MAC address available');
+        return false;
+      }
+
+      // Persist target printer
+      await savePrinter(targetMac, targetName);
 
       // 1. Direct Native Android RFCOMM print (Fastest, direct socket with Channel 1 fallback)
       if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
@@ -360,15 +376,27 @@ class BluetoothPrinterService {
       }
 
       // 2. Secondary fallback via PrintBluetoothThermal plugin
-      bool connected = await isConnected();
-      if (!connected && targetMac.isNotEmpty) {
-        final ok = await connect(targetMac, printerName: targetName);
-        if (ok) connected = true;
-      }
+      try {
+        bool pluginConnected = await PrintBluetoothThermal.connectionStatus;
+        if (!pluginConnected) {
+          await PrintBluetoothThermal.disconnect;
+          await Future.delayed(const Duration(milliseconds: 150));
+          pluginConnected = await PrintBluetoothThermal.connect(macPrinterAddress: targetMac);
+        }
 
-      if (connected) {
-        final success = await PrintBluetoothThermal.writeBytes(bytes);
-        return success;
+        if (pluginConnected) {
+          final success = await PrintBluetoothThermal.writeBytes(bytes);
+          if (success) {
+            _connectedDevice = BluetoothPrinterDevice(
+              name: targetName,
+              address: targetMac,
+              isConnected: true,
+            );
+            return true;
+          }
+        }
+      } catch (e) {
+        if (kDebugMode) print('[PluginPrintFallback] error: $e');
       }
 
       return false;
@@ -395,9 +423,9 @@ class BluetoothPrinterService {
   }
 
   /// Prints a test ticket directly over Bluetooth ESC/POS
-  static Future<bool> printTestTicket({bool is80mm = true}) async {
+  static Future<bool> printTestTicket({String? macAddress, bool is80mm = true}) async {
     final bytes = await EscPosReceiptBuilder.buildTestPrintBytes(is80mm: is80mm);
-    return await printBytes(bytes);
+    return await printBytes(bytes, macAddress: macAddress);
   }
 
   /// Gets saved printer configuration, or auto-detects bonded printer from Android OS

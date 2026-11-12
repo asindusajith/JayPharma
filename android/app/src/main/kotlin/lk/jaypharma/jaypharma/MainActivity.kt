@@ -37,39 +37,68 @@ class MainActivity : FlutterActivity() {
 
     /**
      * Resilient 4-stage socket connection engine for thermal printers (MTP, POS, RPP, Rongta, etc.)
+     * Always closes failed sockets to avoid leaking RFCOMM channels.
      */
     private fun openSocketToDevice(device: BluetoothDevice): BluetoothSocket? {
         val sppUuid = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
 
-        // 1. Channel 1 Insecure Reflection (Most reliable for MTP-3 / portable Chinese POS printers)
+        // Priority 1: Secure SPP UUID (Standard for Android POS & PrintBluetoothThermal)
+        var s1: BluetoothSocket? = null
         try {
-            val m = device.javaClass.getMethod("createInsecureRfcommSocket", Int::class.javaPrimitiveType)
-            val s = m.invoke(device, 1) as BluetoothSocket
-            s.connect()
-            if (s.isConnected) return s
-        } catch (e: Exception) {}
+            s1 = device.createRfcommSocketToServiceRecord(sppUuid)
+            s1.connect()
+            if (s1.isConnected) {
+                android.util.Log.i("JayPharmaBT", "Successfully connected via Secure SPP UUID")
+                return s1
+            }
+        } catch (e: Exception) {
+            android.util.Log.w("JayPharmaBT", "Secure SPP failed: ${e.message}")
+            try { s1?.close() } catch (ignored: Exception) {}
+        }
 
-        // 2. Channel 1 Secure Reflection
+        // Priority 2: Insecure SPP UUID (Standard for Android 10-15 portable printers)
+        var s2: BluetoothSocket? = null
+        try {
+            s2 = device.createInsecureRfcommSocketToServiceRecord(sppUuid)
+            s2.connect()
+            if (s2.isConnected) {
+                android.util.Log.i("JayPharmaBT", "Successfully connected via Insecure SPP UUID")
+                return s2
+            }
+        } catch (e: Exception) {
+            android.util.Log.w("JayPharmaBT", "Insecure SPP failed: ${e.message}")
+            try { s2?.close() } catch (ignored: Exception) {}
+        }
+
+        // Priority 3: Direct RFCOMM Channel 1 Reflection (Universal fallback for Chinese MTP/POS printers)
+        var s3: BluetoothSocket? = null
         try {
             val m = device.javaClass.getMethod("createRfcommSocket", Int::class.javaPrimitiveType)
-            val s = m.invoke(device, 1) as BluetoothSocket
-            s.connect()
-            if (s.isConnected) return s
-        } catch (e: Exception) {}
+            s3 = m.invoke(device, 1) as BluetoothSocket
+            s3.connect()
+            if (s3.isConnected) {
+                android.util.Log.i("JayPharmaBT", "Successfully connected via RFCOMM Channel 1")
+                return s3
+            }
+        } catch (e: Exception) {
+            android.util.Log.w("JayPharmaBT", "RFCOMM Channel 1 failed: ${e.message}")
+            try { s3?.close() } catch (ignored: Exception) {}
+        }
 
-        // 3. Standard Insecure SPP UUID
+        // Priority 4: Direct RFCOMM Channel 2 Reflection
+        var s4: BluetoothSocket? = null
         try {
-            val s = device.createInsecureRfcommSocketToServiceRecord(sppUuid)
-            s.connect()
-            if (s.isConnected) return s
-        } catch (e: Exception) {}
-
-        // 4. Standard Secure SPP UUID
-        try {
-            val s = device.createRfcommSocketToServiceRecord(sppUuid)
-            s.connect()
-            if (s.isConnected) return s
-        } catch (e: Exception) {}
+            val m = device.javaClass.getMethod("createRfcommSocket", Int::class.javaPrimitiveType)
+            s4 = m.invoke(device, 2) as BluetoothSocket
+            s4.connect()
+            if (s4.isConnected) {
+                android.util.Log.i("JayPharmaBT", "Successfully connected via RFCOMM Channel 2")
+                return s4
+            }
+        } catch (e: Exception) {
+            android.util.Log.w("JayPharmaBT", "RFCOMM Channel 2 failed: ${e.message}")
+            try { s4?.close() } catch (ignored: Exception) {}
+        }
 
         return null
     }
@@ -334,7 +363,12 @@ class MainActivity : FlutterActivity() {
                                     connectedAddress = null
 
                                     val device = adapter.getRemoteDevice(targetAddress)
-                                    try { adapter.cancelDiscovery() } catch (e: Exception) {}
+                                    try {
+                                        if (adapter.isDiscovering) {
+                                            adapter.cancelDiscovery()
+                                            Thread.sleep(150)
+                                        }
+                                    } catch (e: Exception) {}
 
                                     val socket = openSocketToDevice(device)
                                     if (socket != null && socket.isConnected) {
@@ -342,6 +376,7 @@ class MainActivity : FlutterActivity() {
                                         printerOutputStream = socket.outputStream
                                         connectedAddress = targetAddress
                                         success = true
+                                        android.util.Log.i("JayPharmaBT", "connectPrinter: Connected to $targetAddress")
                                     }
                                 }
                             }
@@ -401,7 +436,9 @@ class MainActivity : FlutterActivity() {
                                     printerOutputStream?.write(rawBytes)
                                     printerOutputStream?.flush()
                                     success = true
+                                    android.util.Log.i("JayPharmaBT", "printRawBytes: wrote to cached socket")
                                 } catch (e: Exception) {
+                                    android.util.Log.w("JayPharmaBT", "printRawBytes: cached socket write failed: ${e.message}")
                                     try { printerOutputStream?.close() } catch (ex: Exception) {}
                                     try { printerSocket?.close() } catch (ex: Exception) {}
                                     printerSocket = null
@@ -413,7 +450,12 @@ class MainActivity : FlutterActivity() {
                             // 2. Open new RFCOMM connection if not already written
                             if (!success) {
                                 val device = adapter.getRemoteDevice(targetAddress)
-                                try { adapter.cancelDiscovery() } catch (e: Exception) {}
+                                try {
+                                    if (adapter.isDiscovering) {
+                                        adapter.cancelDiscovery()
+                                        Thread.sleep(150)
+                                    }
+                                } catch (e: Exception) {}
 
                                 val socket = openSocketToDevice(device)
                                 if (socket != null && socket.isConnected) {
@@ -426,6 +468,7 @@ class MainActivity : FlutterActivity() {
                                     printerOutputStream = stream
                                     connectedAddress = targetAddress
                                     success = true
+                                    android.util.Log.i("JayPharmaBT", "printRawBytes: wrote via new socket")
                                 }
                             }
                         } catch (e: Exception) {
@@ -447,7 +490,8 @@ class MainActivity : FlutterActivity() {
 
     private fun checkBtPermissions(): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+            ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED
         } else {
             ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH) == PackageManager.PERMISSION_GRANTED
         }
