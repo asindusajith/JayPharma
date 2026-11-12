@@ -1057,7 +1057,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                     style: GoogleFonts.inter(fontSize: 14, fontWeight: FontWeight.bold, color: AppTheme.textDark),
                                   ),
                                   Text(
-                                    'Installed: v1.0.7 (Build 8) • Direct Bluetooth ESC/POS',
+                                    'Installed: v1.0.8 (Build 9) • Direct Bluetooth ESC/POS',
                                     style: GoogleFonts.inter(fontSize: 11, color: AppTheme.textMuted),
                                   ),
                                 ],
@@ -1068,8 +1068,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         const SizedBox(height: 12),
                         Text(
                           lang == 'si'
-                              ? 'Git push කළ පසු නවතම APK එක GitHub මඟින් ස්වයංක්‍රීයව Build වේ. පහත බටනය මඟින් නවතම APK එක (JayPharma-v1.0.7-release.apk) ඕනෑම වේලාවක බාගත කර ස්ථාපනය කළ හැක.'
-                              : 'Whenever code is pushed to GitHub, the latest release APK is automatically compiled in the cloud. Tap below to download the latest JayPharma-v1.0.7-release.apk.',
+                              ? 'Git push කළ පසු නවතම APK එක GitHub මඟින් ස්වයංක්‍රීයව Build වේ. පහත බටනය මඟින් නවතම APK එක (JayPharma-v1.0.8-release.apk) ඕනෑම වේලාවක බාගත කර ස්ථාපනය කළ හැක.'
+                              : 'Whenever code is pushed to GitHub, the latest release APK is automatically compiled in the cloud. Tap below to download the latest JayPharma-v1.0.8-release.apk.',
                           style: GoogleFonts.inter(fontSize: 12, color: AppTheme.textDark, height: 1.4),
                         ),
                         const SizedBox(height: 12),
@@ -1078,7 +1078,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           child: ElevatedButton.icon(
                             icon: const Icon(Icons.download_rounded, size: 18),
                             label: Text(
-                              lang == 'si' ? 'නවතම APK එක බාගත කරන්න (v1.0.7 Build 8)' : 'Download Latest APK (v1.0.7 Build 8)',
+                              lang == 'si' ? 'නවතම APK එක බාගත කරන්න (v1.0.8 Build 9)' : 'Download Latest APK (v1.0.8 Build 9)',
                               style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
                             ),
                             style: ElevatedButton.styleFrom(
@@ -1088,7 +1088,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                             ),
                             onPressed: () async {
-                              final githubUrl = 'https://github.com/asindusajith/JayPharma/releases/download/latest/JayPharma-v1.0.7-release.apk';
+                              final githubUrl = 'https://github.com/asindusajith/JayPharma/releases/download/latest/JayPharma-v1.0.8-release.apk';
                               final fallbackGithubUrl = 'https://github.com/asindusajith/JayPharma/releases/download/latest/app-release.apk';
                               final localWifiUrl = 'http://192.168.1.18:8090/JayPharma-release.apk';
                               final serverApkUrl = '${appState.apiBaseUrl}/app/download-apk';

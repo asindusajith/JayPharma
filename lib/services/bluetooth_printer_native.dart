@@ -246,9 +246,13 @@ class BluetoothPrinterService {
   }
 
   static String? lastPrintError;
+  static String? _cachedMac;
+  static String? _cachedName;
 
   /// Explicitly saves the selected printer to SharedPreferences so it persists across app restarts
   static Future<void> savePrinter(String mac, String name) async {
+    _cachedMac = mac.trim();
+    if (name.trim().isNotEmpty) _cachedName = name.trim();
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_prefKeyMac, mac.trim());
@@ -451,9 +455,20 @@ class BluetoothPrinterService {
 
   /// Gets saved printer configuration, or auto-detects bonded printer from Android OS
   static Future<BluetoothPrinterDevice?> getSavedPrinter() async {
-    final prefs = await SharedPreferences.getInstance();
-    String? mac = prefs.getString(_prefKeyMac);
-    String? name = prefs.getString(_prefKeyName);
+    String? mac = _cachedMac;
+    String? name = _cachedName;
+
+    if (mac == null || mac.isEmpty) {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        mac = prefs.getString(_prefKeyMac);
+        name = prefs.getString(_prefKeyName);
+        if (mac != null && mac.isNotEmpty) {
+          _cachedMac = mac;
+          _cachedName = name;
+        }
+      } catch (_) {}
+    }
 
     // Auto-detect bonded Bluetooth printer from Android OS if not yet saved in SharedPreferences
     if ((mac == null || mac.isEmpty) && !kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
@@ -472,8 +487,7 @@ class BluetoothPrinterService {
             mac = (printerDev['address'] ?? '').toString().trim();
             name = (printerDev['name'] ?? '').toString().trim();
             if (mac.isNotEmpty) {
-              await prefs.setString(_prefKeyMac, mac);
-              await prefs.setString(_prefKeyName, name.isNotEmpty ? name : 'MTP-3_5F22');
+              await savePrinter(mac, name.isNotEmpty ? name : 'MTP-3_5F22');
             }
           }
         }
