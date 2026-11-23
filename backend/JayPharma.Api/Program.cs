@@ -195,7 +195,7 @@ app.MapGet("/api/config/main-database", async () =>
 
         var tables = new List<string>();
         using var tblCmd = erpConn.CreateCommand();
-        tblCmd.CommandText = "SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_NAME IN ('Invoice', 'AppInvoice', 'DPay', 'Customers', 'Customer')";
+        tblCmd.CommandText = "SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_NAME IN ('Invoice', 'AppInvoice', 'Customers', 'Customer')";
         using var tblReader = await tblCmd.ExecuteReaderAsync();
         while (await tblReader.ReadAsync())
         {
@@ -204,7 +204,6 @@ app.MapGet("/api/config/main-database", async () =>
         testResult["detectedTables"] = tables;
         testResult["canReadInvoices"] = tables.Contains("Invoice");
         testResult["canWriteAppInvoice"] = tables.Contains("AppInvoice");
-        testResult["canWriteDPay"] = tables.Contains("DPay");
     }
     catch (Exception ex)
     {
@@ -763,25 +762,21 @@ app.MapGet("/api/receipts/verify-unique/{receiptNo}", async (string receiptNo) =
     }
     catch { }
 
-    // Check Main ERP DPay table if numeric receipt number
+    // Check Main ERP AppInvoice table if receipt number already exists
     if (isUnique)
     {
-        var numStr = Regex.Match(trimmed, @"\d+").Value;
-        if (int.TryParse(numStr, out int mrNo))
+        try
         {
-            try
-            {
-                var mainErpConnStr = await GetMainErpConnectionStringAsync();
-                using var erpConn = new SqlConnection(mainErpConnStr);
-                await erpConn.OpenAsync();
-                using var erpCmd = erpConn.CreateCommand();
-                erpCmd.CommandText = "SELECT COUNT(1) FROM DPay WHERE MRNo = @mr";
-                erpCmd.Parameters.AddWithValue("@mr", mrNo);
-                int count = Convert.ToInt32(await erpCmd.ExecuteScalarAsync());
-                if (count > 0) isUnique = false;
-            }
-            catch { }
+            var mainErpConnStr = await GetMainErpConnectionStringAsync();
+            using var erpConn = new SqlConnection(mainErpConnStr);
+            await erpConn.OpenAsync();
+            using var erpCmd = erpConn.CreateCommand();
+            erpCmd.CommandText = "SELECT COUNT(1) FROM dbo.AppInvoice WHERE Other1 = @r";
+            erpCmd.Parameters.AddWithValue("@r", trimmed);
+            int count = Convert.ToInt32(await erpCmd.ExecuteScalarAsync());
+            if (count > 0) isUnique = false;
         }
+        catch { }
     }
 
     return Results.Ok(new { receiptNo = trimmed, isUnique });
@@ -1147,26 +1142,6 @@ app.MapPost("/api/receipts", async (CreateReceiptDto dto, IMemoryCache cache) =>
                         appInvCmd.Parameters.AddWithValue("@det3", "");
                         appInvCmd.Parameters.AddWithValue("@exAmt", itemExAmount);
                         await appInvCmd.ExecuteNonQueryAsync();
-
-                        // 2. Insert into Main ERP DPay table
-                        using var dpayCmd = erpConn.CreateCommand();
-                        dpayCmd.CommandText = @"
-                            DECLARE @newRNo INT = (SELECT ISNULL(MAX(RNo), 0) + 1 FROM DPay);
-                            INSERT INTO DPay (RNo, Date, InvNo, CCode, Name, Branch, Details, Amount, ShEx, Type, CheNo, PDDate, [Check], Audit, MRNo)
-                            VALUES (@newRNo, @date, @inv, @cCode, @cName, 'Jay Pharma', @details, @amount, @shEx, @type, @cheNo, @pdDate, 'Pending', 'Pending', @mrNo);";
-
-                        dpayCmd.Parameters.AddWithValue("@date", DateTime.Now.Date);
-                        dpayCmd.Parameters.AddWithValue("@inv", invNoInt);
-                        dpayCmd.Parameters.AddWithValue("@cCode", numericCustCode);
-                        dpayCmd.Parameters.AddWithValue("@cName", dto.CustomerName?.Trim() ?? "");
-                        dpayCmd.Parameters.AddWithValue("@details", $"Field Payment by {dto.CollectorName}");
-                        dpayCmd.Parameters.AddWithValue("@amount", item.AmountSettled);
-                        dpayCmd.Parameters.AddWithValue("@shEx", itemExAmount);
-                        dpayCmd.Parameters.AddWithValue("@type", dto.PaymentMethod.Equals("CHEQUE", StringComparison.OrdinalIgnoreCase) ? "Cheque" : "Cash");
-                        dpayCmd.Parameters.AddWithValue("@cheNo", (object?)dto.ChequeNumber ?? "");
-                        dpayCmd.Parameters.AddWithValue("@pdDate", dto.ChequeDate.HasValue ? dto.ChequeDate.Value.ToString("dd/MM/yyyy") : "");
-                        dpayCmd.Parameters.AddWithValue("@mrNo", numericReceiptNo);
-                        await dpayCmd.ExecuteNonQueryAsync();
                     }
                 }
             }
@@ -1200,23 +1175,6 @@ app.MapPost("/api/receipts", async (CreateReceiptDto dto, IMemoryCache cache) =>
                 appInvCmd.Parameters.AddWithValue("@det2", resolvedLocation);
                 appInvCmd.Parameters.AddWithValue("@det3", "");
                 await appInvCmd.ExecuteNonQueryAsync();
-
-                using var dpayCmd = erpConn.CreateCommand();
-                dpayCmd.CommandText = @"
-                    DECLARE @newRNo INT = (SELECT ISNULL(MAX(RNo), 0) + 1 FROM DPay);
-                    INSERT INTO DPay (RNo, Date, InvNo, CCode, Name, Branch, Details, Amount, ShEx, Type, CheNo, PDDate, [Check], Audit, MRNo)
-                    VALUES (@newRNo, @date, 0, @cCode, @cName, 'Jay Pharma', @details, @amount, 0, @type, @cheNo, @pdDate, 'Pending', 'Pending', @mrNo);";
-
-                dpayCmd.Parameters.AddWithValue("@date", DateTime.Now.Date);
-                dpayCmd.Parameters.AddWithValue("@cCode", numericCustCode);
-                dpayCmd.Parameters.AddWithValue("@cName", dto.CustomerName?.Trim() ?? "");
-                dpayCmd.Parameters.AddWithValue("@details", $"Field Advance by {dto.CollectorName}");
-                dpayCmd.Parameters.AddWithValue("@amount", dto.TotalAmount);
-                dpayCmd.Parameters.AddWithValue("@type", dto.PaymentMethod.Equals("CHEQUE", StringComparison.OrdinalIgnoreCase) ? "Cheque" : "Cash");
-                dpayCmd.Parameters.AddWithValue("@cheNo", (object?)dto.ChequeNumber ?? "");
-                dpayCmd.Parameters.AddWithValue("@pdDate", dto.ChequeDate.HasValue ? dto.ChequeDate.Value.ToString("dd/MM/yyyy") : "");
-                dpayCmd.Parameters.AddWithValue("@mrNo", numericReceiptNo);
-                await dpayCmd.ExecuteNonQueryAsync();
             }
         }
         catch (Exception erpEx)
@@ -1235,7 +1193,7 @@ app.MapPost("/api/receipts", async (CreateReceiptDto dto, IMemoryCache cache) =>
     }
 });
 
-// 6b. Resync past receipts from JayPharmaApp to Main ERP (AppInvoice & DPay)
+// 6b. Resync past receipts from JayPharmaApp to Main ERP (AppInvoice only)
 app.MapPost("/api/receipts/resync-to-erp", async () =>
 {
     var mainErpConnStr = await GetMainErpConnectionStringAsync(forceRefresh: true);
@@ -1382,25 +1340,6 @@ app.MapPost("/api/receipts/resync-to-erp", async () =>
                         appInvCmd.Parameters.AddWithValue("@det3", "");
                         appInvCmd.Parameters.AddWithValue("@exAmt", itemExAmount);
                         await appInvCmd.ExecuteNonQueryAsync();
-
-                        using var dpayCmd = erpConn.CreateCommand();
-                        dpayCmd.CommandText = @"
-                            DECLARE @newRNo INT = (SELECT ISNULL(MAX(RNo), 0) + 1 FROM DPay);
-                            INSERT INTO DPay (RNo, Date, InvNo, CCode, Name, Branch, Details, Amount, ShEx, Type, CheNo, PDDate, [Check], Audit, MRNo)
-                            VALUES (@newRNo, @date, @inv, @cCode, @cName, 'Jay Pharma', @details, @amount, @shEx, @type, @cheNo, @pdDate, 'Pending', 'Pending', @mrNo);";
-
-                        dpayCmd.Parameters.AddWithValue("@date", r.CreatedAt.Date);
-                        dpayCmd.Parameters.AddWithValue("@inv", invNoInt);
-                        dpayCmd.Parameters.AddWithValue("@cCode", numericCustCode);
-                        dpayCmd.Parameters.AddWithValue("@cName", r.CustomerName);
-                        dpayCmd.Parameters.AddWithValue("@details", $"Resync Payment by {r.CollectorName}");
-                        dpayCmd.Parameters.AddWithValue("@amount", item.AmountSettled);
-                        dpayCmd.Parameters.AddWithValue("@shEx", itemExAmount);
-                        dpayCmd.Parameters.AddWithValue("@type", r.PaymentMethod.Equals("CHEQUE", StringComparison.OrdinalIgnoreCase) ? "Cheque" : "Cash");
-                        dpayCmd.Parameters.AddWithValue("@cheNo", (object?)r.ChequeNumber ?? "");
-                        dpayCmd.Parameters.AddWithValue("@pdDate", r.ChequeDate != null ? ((DateTime)r.ChequeDate).ToString("dd/MM/yyyy") : "");
-                        dpayCmd.Parameters.AddWithValue("@mrNo", numericReceiptNo);
-                        await dpayCmd.ExecuteNonQueryAsync();
                     }
                 }
             }
@@ -1431,23 +1370,6 @@ app.MapPost("/api/receipts/resync-to-erp", async () =>
                 appInvCmd.Parameters.AddWithValue("@det2", resolvedLocation);
                 appInvCmd.Parameters.AddWithValue("@det3", "");
                 await appInvCmd.ExecuteNonQueryAsync();
-
-                using var dpayCmd = erpConn.CreateCommand();
-                dpayCmd.CommandText = @"
-                    DECLARE @newRNo INT = (SELECT ISNULL(MAX(RNo), 0) + 1 FROM DPay);
-                    INSERT INTO DPay (RNo, Date, InvNo, CCode, Name, Branch, Details, Amount, ShEx, Type, CheNo, PDDate, [Check], Audit, MRNo)
-                    VALUES (@newRNo, @date, 0, @cCode, @cName, 'Jay Pharma', @details, @amount, 0, @type, @cheNo, @pdDate, 'Pending', 'Pending', @mrNo);";
-
-                dpayCmd.Parameters.AddWithValue("@date", r.CreatedAt.Date);
-                dpayCmd.Parameters.AddWithValue("@cCode", numericCustCode);
-                dpayCmd.Parameters.AddWithValue("@cName", r.CustomerName);
-                dpayCmd.Parameters.AddWithValue("@details", $"Resync Advance by {r.CollectorName}");
-                dpayCmd.Parameters.AddWithValue("@amount", r.TotalAmount);
-                dpayCmd.Parameters.AddWithValue("@type", r.PaymentMethod.Equals("CHEQUE", StringComparison.OrdinalIgnoreCase) ? "Cheque" : "Cash");
-                dpayCmd.Parameters.AddWithValue("@cheNo", (object?)r.ChequeNumber ?? "");
-                dpayCmd.Parameters.AddWithValue("@pdDate", r.ChequeDate != null ? ((DateTime)r.ChequeDate).ToString("dd/MM/yyyy") : "");
-                dpayCmd.Parameters.AddWithValue("@mrNo", numericReceiptNo);
-                await dpayCmd.ExecuteNonQueryAsync();
             }
             syncedCount++;
         }
