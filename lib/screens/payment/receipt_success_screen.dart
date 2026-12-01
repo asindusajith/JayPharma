@@ -299,26 +299,6 @@ class _ReceiptSuccessScreenState extends State<ReceiptSuccessScreen> {
                     const SizedBox(height: 10),
                   ],
 
-                  // Middle Button: Upload Document Scan Copy
-                  ElevatedButton.icon(
-                    onPressed: () => _openDocumentScanner(lang),
-                    icon: const Icon(Icons.document_scanner_rounded, size: 20),
-                    label: Text(
-                      _uploadedDoc != null
-                          ? (lang == 'si' ? 'තව Scan පිටපතක් Upload කරන්න' : 'Upload Another Document Scan Copy')
-                          : (lang == 'si' ? 'ලේඛන Scan පිටපත Upload කරන්න' : 'Upload Document Scan Copy'),
-                      style: GoogleFonts.inter(fontSize: 14, fontWeight: FontWeight.bold),
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xFF059669),
-                      foregroundColor: Colors.white,
-                      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 15),
-                      minimumSize: const Size.fromHeight(50),
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-
                   OutlinedButton(
                     onPressed: () {
                       Navigator.popUntil(context, (route) => route.isFirst);

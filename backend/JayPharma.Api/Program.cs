@@ -1,10 +1,14 @@
 using System.Data;
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using ClosedXML.Excel;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Caching.Memory;
+using UglyToad.PdfPig;
+using UglyToad.PdfPig.Content;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -105,6 +109,53 @@ Task.Run(async () =>
                     DriveFileId NVARCHAR(200) NOT NULL,
                     DriveViewUrl NVARCHAR(500) NULL,
                     UploadedAt DATETIME NOT NULL DEFAULT GETDATE()
+                );
+            END;
+            IF NOT EXISTS (SELECT * FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_NAME = 'DeliveryTruckSheets')
+            BEGIN
+                CREATE TABLE DeliveryTruckSheets (
+                    Id INT IDENTITY(1,1) PRIMARY KEY,
+                    SheetCode NVARCHAR(60) NOT NULL,
+                    DeliveryDate DATE NOT NULL,
+                    DriverName NVARCHAR(120) NULL,
+                    CollectorId NVARCHAR(50) NULL,
+                    CollectorName NVARCHAR(120) NOT NULL,
+                    RouteName NVARCHAR(120) NULL,
+                    VehicleNumber NVARCHAR(60) NULL,
+                    TotalOutlets INT NOT NULL DEFAULT 0,
+                    TotalOrders INT NOT NULL DEFAULT 0,
+                    TotalValue DECIMAL(18,2) NOT NULL DEFAULT 0,
+                    SourceFileName NVARCHAR(260) NULL,
+                    UploadedBy NVARCHAR(80) NULL,
+                    CreatedAt DATETIME NOT NULL DEFAULT GETDATE()
+                );
+            END;
+            IF NOT EXISTS (SELECT * FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_NAME = 'DeliveryAssignments')
+            BEGIN
+                CREATE TABLE DeliveryAssignments (
+                    Id INT IDENTITY(1,1) PRIMARY KEY,
+                    TruckSheetId INT NOT NULL,
+                    RowNo INT NOT NULL DEFAULT 0,
+                    InvoiceNo NVARCHAR(80) NOT NULL,
+                    CustomerCode NVARCHAR(60) NULL,
+                    CustomerName NVARCHAR(200) NOT NULL,
+                    Remarks NVARCHAR(250) NULL,
+                    Town NVARCHAR(120) NULL,
+                    InvoiceAmount DECIMAL(18,2) NOT NULL DEFAULT 0,
+                    CollectorId NVARCHAR(50) NULL,
+                    CollectorName NVARCHAR(120) NOT NULL,
+                    DeliveryDate DATE NOT NULL,
+                    DeliveryStatus NVARCHAR(40) NOT NULL DEFAULT 'AWAITING_ACTION',
+                    VerificationStatus NVARCHAR(40) NOT NULL DEFAULT 'PENDING',
+                    OcrDetectedInvoiceNo NVARCHAR(120) NULL,
+                    DriveFileId NVARCHAR(200) NULL,
+                    DriveFileName NVARCHAR(260) NULL,
+                    DriveViewUrl NVARCHAR(500) NULL,
+                    StatusNotes NVARCHAR(500) NULL,
+                    ExceptionReason NVARCHAR(500) NULL,
+                    AuthorizedBy NVARCHAR(80) NULL,
+                    UpdatedAt DATETIME NOT NULL DEFAULT GETDATE(),
+                    UploadedAt DATETIME NULL
                 );
             END;";
         await initCmd.ExecuteNonQueryAsync();
@@ -2747,6 +2798,98 @@ app.MapPost("/api/cloud/test", async () =>
     }
 });
 
+// Shared In-Memory Google Drive Upload Helper (Zero server disk storage)
+async Task<(bool success, string fileId, string webViewLink, string? error)> UploadBytesToGoogleDriveAsync(
+    SqlConnection conn,
+    byte[] fileBytes,
+    string finalFileName,
+    string mimeType,
+    string description)
+{
+    string authMode = "OAUTH2", appsScriptUrl = "", clientId = "", clientSecret = "", refreshToken = "", saJson = "", folderId = "";
+    using (var cmd = conn.CreateCommand())
+    {
+        cmd.CommandText = "SELECT TOP 1 AuthMode, AppsScriptUrl, ClientId, ClientSecret, RefreshToken, ServiceAccountJson, DriveFolderId FROM CloudDriveSettings WHERE Id = 1";
+        using var r = await cmd.ExecuteReaderAsync();
+        if (await r.ReadAsync())
+        {
+            authMode = r["AuthMode"]?.ToString() ?? "OAUTH2";
+            appsScriptUrl = r["AppsScriptUrl"]?.ToString() ?? "";
+            clientId = r["ClientId"]?.ToString() ?? "";
+            clientSecret = r["ClientSecret"]?.ToString() ?? "";
+            refreshToken = r["RefreshToken"]?.ToString() ?? "";
+            saJson = r["ServiceAccountJson"]?.ToString() ?? "";
+            folderId = r["DriveFolderId"]?.ToString() ?? "";
+        }
+    }
+
+    if (authMode.Equals("APPS_SCRIPT", StringComparison.OrdinalIgnoreCase))
+    {
+        if (string.IsNullOrWhiteSpace(appsScriptUrl))
+            return (false, "", "", "Google Drive is not configured yet. Ask Admin to configure Settings -> Cloud Settings.");
+
+        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(45) };
+        var payload = JsonSerializer.Serialize(new
+        {
+            action = "upload",
+            fileName = finalFileName,
+            mimeType,
+            folderId,
+            fileBase64 = Convert.ToBase64String(fileBytes)
+        });
+        var res = await http.PostAsync(appsScriptUrl, new StringContent(payload, Encoding.UTF8, "application/json"));
+        var body = await res.Content.ReadAsStringAsync();
+
+        if (!res.IsSuccessStatusCode || body.TrimStart().StartsWith("<"))
+        {
+            return (false, "", "", "Google Drive Apps Script needs authorization (e.g. if Gmail password was recently reset). Existing uploaded files in Drive are safe. Ask Admin to re-authorize the Apps Script once.");
+        }
+
+        using var resDoc = JsonDocument.Parse(body);
+        bool ok = resDoc.RootElement.TryGetProperty("success", out var sProp) && sProp.GetBoolean();
+        if (!ok)
+        {
+            string errMsg = resDoc.RootElement.TryGetProperty("error", out var eProp) ? (eProp.GetString() ?? "Upload failed") : "Upload failed";
+            return (false, "", "", errMsg);
+        }
+        string dId = resDoc.RootElement.TryGetProperty("fileId", out var fid) ? (fid.GetString() ?? "") : "";
+        string dUrl = resDoc.RootElement.TryGetProperty("webViewLink", out var wvl) ? (wvl.GetString() ?? "") : "";
+        return (true, dId, dUrl, null);
+    }
+
+    var (accessToken, authErr) = await GetGoogleDriveAccessTokenAsync(authMode, clientId, clientSecret, refreshToken, saJson);
+    if (string.IsNullOrEmpty(accessToken))
+        return (false, "", "", authErr ?? "Google Drive is not connected in Cloud Settings.");
+
+    using var multipart = new MultipartContent("related");
+    string metadataJson = string.IsNullOrWhiteSpace(folderId)
+        ? JsonSerializer.Serialize(new { name = finalFileName, description })
+        : JsonSerializer.Serialize(new { name = finalFileName, parents = new[] { folderId }, description });
+
+    multipart.Add(new StringContent(metadataJson, Encoding.UTF8, "application/json"));
+    var byteContent = new ByteArrayContent(fileBytes);
+    byteContent.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue(mimeType);
+    multipart.Add(byteContent);
+
+    using var driveHttp = new HttpClient { Timeout = TimeSpan.FromSeconds(45) };
+    using var uploadReq = new HttpRequestMessage(HttpMethod.Post, "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&supportsAllDrives=true&fields=id,name,webViewLink");
+    uploadReq.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", accessToken);
+    uploadReq.Content = multipart;
+
+    var driveRes = await driveHttp.SendAsync(uploadReq);
+    var driveBody = await driveRes.Content.ReadAsStringAsync();
+    if (!driveRes.IsSuccessStatusCode)
+        return (false, "", "", $"Google Drive upload failed: {driveBody}");
+
+    using var driveDoc = JsonDocument.Parse(driveBody);
+    string driveFileId = driveDoc.RootElement.TryGetProperty("id", out var idProp) ? (idProp.GetString() ?? "") : "";
+    string driveViewUrl = driveDoc.RootElement.TryGetProperty("webViewLink", out var urlProp)
+        ? (urlProp.GetString() ?? $"https://drive.google.com/file/d/{driveFileId}/view")
+        : $"https://drive.google.com/file/d/{driveFileId}/view";
+
+    return (true, driveFileId, driveViewUrl, null);
+}
+
 // Direct In-Memory Upload to Google Drive (NEVER writes files to IIS server disk!)
 app.MapPost("/api/documents/upload-drive", async (UploadDriveDocumentRequest req) =>
 {
@@ -2758,7 +2901,6 @@ app.MapPost("/api/documents/upload-drive", async (UploadDriveDocumentRequest req
         byte[] fileBytes = Convert.FromBase64String(req.FileBase64);
         string mimeType = string.IsNullOrWhiteSpace(req.MimeType) ? "application/pdf" : req.MimeType.Trim();
 
-        // Build clean filename with Invoice Number(s) + Receipt Number
         string rawInv = string.IsNullOrWhiteSpace(req.InvoiceNumbers) ? "NO-INV" : req.InvoiceNumbers.Trim();
         string safeInv = Regex.Replace(rawInv, @"[^a-zA-Z0-9_-]+", "_").Trim('_');
         if (safeInv.Length > 80) safeInv = safeInv.Substring(0, 80);
@@ -2771,102 +2913,16 @@ app.MapPost("/api/documents/upload-drive", async (UploadDriveDocumentRequest req
         using var conn = new SqlConnection(connectionString);
         await conn.OpenAsync();
 
-        string authMode = "OAUTH2", appsScriptUrl = "", clientId = "", clientSecret = "", refreshToken = "", saJson = "", folderId = "";
-        using (var cmd = conn.CreateCommand())
-        {
-            cmd.CommandText = "SELECT TOP 1 AuthMode, AppsScriptUrl, ClientId, ClientSecret, RefreshToken, ServiceAccountJson, DriveFolderId FROM CloudDriveSettings WHERE Id = 1";
-            using var r = await cmd.ExecuteReaderAsync();
-            if (await r.ReadAsync())
-            {
-                authMode = r["AuthMode"]?.ToString() ?? "OAUTH2";
-                appsScriptUrl = r["AppsScriptUrl"]?.ToString() ?? "";
-                clientId = r["ClientId"]?.ToString() ?? "";
-                clientSecret = r["ClientSecret"]?.ToString() ?? "";
-                refreshToken = r["RefreshToken"]?.ToString() ?? "";
-                saJson = r["ServiceAccountJson"]?.ToString() ?? "";
-                folderId = r["DriveFolderId"]?.ToString() ?? "";
-            }
-        }
+        var (ok, driveFileId, driveViewUrl, err) = await UploadBytesToGoogleDriveAsync(
+            conn,
+            fileBytes,
+            finalFileName,
+            mimeType,
+            $"JayPharma Receipt: {req.ReceiptNo} | Invoices: {req.InvoiceNumbers} | Customer: {req.CustomerName}");
 
-        string driveFileId = "";
-        string driveViewUrl = "";
+        if (!ok)
+            return Results.BadRequest(new { success = false, error = err });
 
-        if (authMode.Equals("APPS_SCRIPT", StringComparison.OrdinalIgnoreCase))
-        {
-            if (string.IsNullOrWhiteSpace(appsScriptUrl))
-                return Results.BadRequest(new { success = false, error = "Google Drive is not configured yet. Ask Admin to configure Settings -> Cloud Settings." });
-
-            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(45) };
-            var payload = JsonSerializer.Serialize(new
-            {
-                action = "upload",
-                fileName = finalFileName,
-                mimeType,
-                folderId,
-                fileBase64 = req.FileBase64
-            });
-            var res = await http.PostAsync(appsScriptUrl, new StringContent(payload, Encoding.UTF8, "application/json"));
-            var body = await res.Content.ReadAsStringAsync();
-
-            if (!res.IsSuccessStatusCode || body.TrimStart().StartsWith("<"))
-            {
-                return Results.BadRequest(new
-                {
-                    success = false,
-                    error = "Google Drive Apps Script needs authorization (e.g. if Gmail password was recently reset). Existing uploaded files in Drive are safe. Ask Admin to re-authorize the Apps Script once."
-                });
-            }
-
-            using var resDoc = JsonDocument.Parse(body);
-            bool ok = resDoc.RootElement.TryGetProperty("success", out var sProp) && sProp.GetBoolean();
-            if (!ok)
-            {
-                string errMsg = resDoc.RootElement.TryGetProperty("error", out var eProp) ? (eProp.GetString() ?? "Upload failed") : "Upload failed";
-                return Results.BadRequest(new { success = false, error = errMsg });
-            }
-            driveFileId = resDoc.RootElement.TryGetProperty("fileId", out var fid) ? (fid.GetString() ?? "") : "";
-            driveViewUrl = resDoc.RootElement.TryGetProperty("webViewLink", out var wvl) ? (wvl.GetString() ?? "") : "";
-        }
-        else
-        {
-            var (accessToken, authErr) = await GetGoogleDriveAccessTokenAsync(authMode, clientId, clientSecret, refreshToken, saJson);
-            if (string.IsNullOrEmpty(accessToken))
-            {
-                return Results.BadRequest(new { success = false, error = authErr ?? "Google Drive is not connected in Cloud Settings." });
-            }
-
-            using var multipart = new MultipartContent("related");
-            string metadataJson = string.IsNullOrWhiteSpace(folderId)
-                ? JsonSerializer.Serialize(new { name = finalFileName, description = $"JayPharma Receipt: {req.ReceiptNo} | Invoices: {req.InvoiceNumbers} | Customer: {req.CustomerName}" })
-                : JsonSerializer.Serialize(new { name = finalFileName, parents = new[] { folderId }, description = $"JayPharma Receipt: {req.ReceiptNo} | Invoices: {req.InvoiceNumbers} | Customer: {req.CustomerName}" });
-
-            var metaContent = new StringContent(metadataJson, Encoding.UTF8, "application/json");
-            multipart.Add(metaContent);
-
-            var byteContent = new ByteArrayContent(fileBytes);
-            byteContent.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue(mimeType);
-            multipart.Add(byteContent);
-
-            using var driveHttp = new HttpClient { Timeout = TimeSpan.FromSeconds(45) };
-            using var uploadReq = new HttpRequestMessage(HttpMethod.Post, "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&supportsAllDrives=true&fields=id,name,webViewLink");
-            uploadReq.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", accessToken);
-            uploadReq.Content = multipart;
-
-            var driveRes = await driveHttp.SendAsync(uploadReq);
-            var driveBody = await driveRes.Content.ReadAsStringAsync();
-            if (!driveRes.IsSuccessStatusCode)
-            {
-                return Results.BadRequest(new { success = false, error = $"Google Drive upload failed: {driveBody}" });
-            }
-
-            using var driveDoc = JsonDocument.Parse(driveBody);
-            driveFileId = driveDoc.RootElement.TryGetProperty("id", out var idProp) ? (idProp.GetString() ?? "") : "";
-            driveViewUrl = driveDoc.RootElement.TryGetProperty("webViewLink", out var urlProp)
-                ? (urlProp.GetString() ?? $"https://drive.google.com/file/d/{driveFileId}/view")
-                : $"https://drive.google.com/file/d/{driveFileId}/view";
-        }
-
-        // Record Drive metadata only in SQL (ZERO file bytes stored on server)
         using (var logCmd = conn.CreateCommand())
         {
             logCmd.CommandText = @"
@@ -3035,6 +3091,1029 @@ app.MapGet("/api/documents/drive/{fileId}/content", async (string fileId) =>
     }
 });
 
+// =========================================================================
+// 10. Delivery Management, Truck Sheet Upload, OCR Verification & Reconciliation
+// =========================================================================
+
+DateTime ParseDeliveryDateFlexible(string? raw)
+{
+    if (!string.IsNullOrWhiteSpace(raw))
+    {
+        string clean = raw.Trim();
+        string[] formats = { "dd/MM/yyyy", "d/M/yyyy", "yyyy-MM-dd", "dd-MM-yyyy", "d-M-yyyy", "MM/dd/yyyy", "M/d/yyyy" };
+        if (DateTime.TryParseExact(clean, formats, CultureInfo.InvariantCulture, DateTimeStyles.None, out var dt))
+            return dt.Date;
+        if (DateTime.TryParse(clean, CultureInfo.GetCultureInfo("en-GB"), DateTimeStyles.None, out var dt2))
+            return dt2.Date;
+    }
+    return DateTime.Today;
+}
+
+double ParseAmountFlexible(string? raw)
+{
+    if (string.IsNullOrWhiteSpace(raw)) return 0;
+    string clean = Regex.Replace(raw.Trim(), @"[^0-9.\-]", "");
+    return double.TryParse(clean, NumberStyles.Any, CultureInfo.InvariantCulture, out var v) ? v : 0;
+}
+
+string NormalizeAlphanumeric(string? s) =>
+    Regex.Replace((s ?? "").ToUpperInvariant(), @"[^A-Z0-9]", "");
+
+List<ParsedTruckSheetRowDto> ParseCsvRows(byte[] bytes, out string? dateStr, out string? driver, out string? collector, out string? route, out string? vehicle)
+{
+    dateStr = null; driver = null; collector = null; route = null; vehicle = null;
+    var rows = new List<ParsedTruckSheetRowDto>();
+    var text = Encoding.UTF8.GetString(bytes);
+    var lines = text.Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries);
+
+    List<string> SplitCsvLine(string line)
+    {
+        var cols = new List<string>();
+        var sb = new StringBuilder();
+        bool inQuotes = false;
+        foreach (char ch in line)
+        {
+            if (ch == '"') inQuotes = !inQuotes;
+            else if (ch == ',' && !inQuotes) { cols.Add(sb.ToString().Trim()); sb.Clear(); }
+            else sb.Append(ch);
+        }
+        cols.Add(sb.ToString().Trim());
+        return cols;
+    }
+
+    int headerIdx = -1;
+    int colInv = -1, colCust = -1, colRem = -1, colTown = -1, colAmt = -1, colRowNo = -1, colCollector = -1;
+
+    for (int i = 0; i < lines.Length; i++)
+    {
+        var cols = SplitCsvLine(lines[i]);
+        for (int c = 0; c < cols.Count - 1; c++)
+        {
+            string k = cols[c].Trim().ToLowerInvariant();
+            string v = cols[c + 1].Trim();
+            if (k == "date" && !string.IsNullOrEmpty(v)) dateStr = v;
+            else if (k == "driver" && !string.IsNullOrEmpty(v)) driver = v;
+            else if ((k == "cash collector" || k == "collector") && !string.IsNullOrEmpty(v)) collector = v;
+            else if (k == "route" && !string.IsNullOrEmpty(v)) route = v;
+            else if ((k == "vehicle number" || k == "vehicle no" || k == "vehicle") && !string.IsNullOrEmpty(v)) vehicle = v;
+        }
+
+        for (int c = 0; c < cols.Count; c++)
+        {
+            string h = cols[c].Trim().ToLowerInvariant();
+            if (h.Contains("invoice number") || h == "invoice no" || h == "inv no" || h == "invoice") colInv = c;
+            else if (h.Contains("customer name") || h == "customer") colCust = c;
+            else if (h.Contains("remark")) colRem = c;
+            else if (h == "town" || h == "city" || h == "area") colTown = c;
+            else if (h == "amount" || h == "invoice value" || h == "value") { if (colAmt < 0) colAmt = c; }
+            else if (h == "#" || h == "no") colRowNo = c;
+            else if (h.Contains("collector")) colCollector = c;
+        }
+        if (colInv >= 0 && colCust >= 0)
+        {
+            headerIdx = i;
+            break;
+        }
+    }
+
+    if (headerIdx >= 0)
+    {
+        int seq = 1;
+        for (int i = headerIdx + 1; i < lines.Length; i++)
+        {
+            var cols = SplitCsvLine(lines[i]);
+            if (colInv >= cols.Count) continue;
+            string inv = cols[colInv].Trim();
+            string cust = colCust < cols.Count ? cols[colCust].Trim() : "";
+            if (string.IsNullOrWhiteSpace(inv) || inv.StartsWith("Completed", StringComparison.OrdinalIgnoreCase)) continue;
+            if (string.IsNullOrWhiteSpace(cust)) continue;
+
+            int rowNo = colRowNo >= 0 && colRowNo < cols.Count && int.TryParse(cols[colRowNo], out var rn) ? rn : seq;
+            rows.Add(new ParsedTruckSheetRowDto(
+                rowNo,
+                inv,
+                null,
+                cust,
+                colRem >= 0 && colRem < cols.Count ? cols[colRem].Trim() : "",
+                colTown >= 0 && colTown < cols.Count ? cols[colTown].Trim() : "",
+                colAmt >= 0 && colAmt < cols.Count ? ParseAmountFlexible(cols[colAmt]) : 0,
+                colCollector >= 0 && colCollector < cols.Count ? cols[colCollector].Trim() : null
+            ));
+            seq++;
+        }
+    }
+
+    return rows;
+}
+
+List<ParsedTruckSheetRowDto> ParseExcelRows(byte[] bytes, out string? dateStr, out string? driver, out string? collector, out string? route, out string? vehicle)
+{
+    dateStr = null; driver = null; collector = null; route = null; vehicle = null;
+    var rows = new List<ParsedTruckSheetRowDto>();
+    using var ms = new MemoryStream(bytes);
+    using var wb = new XLWorkbook(ms);
+    var ws = wb.Worksheets.First();
+    int maxRow = ws.LastRowUsed()?.RowNumber() ?? 0;
+    int maxCol = ws.LastColumnUsed()?.ColumnNumber() ?? 0;
+
+    int headerRow = -1;
+    int colInv = -1, colCust = -1, colRem = -1, colTown = -1, colAmt = -1, colRowNo = -1, colCollector = -1;
+
+    for (int r = 1; r <= maxRow; r++)
+    {
+        for (int c = 1; c < maxCol; c++)
+        {
+            string k = ws.Cell(r, c).GetFormattedString().Trim().ToLowerInvariant();
+            string v = ws.Cell(r, c + 1).GetFormattedString().Trim();
+            if (k == "date" && !string.IsNullOrEmpty(v)) dateStr = v;
+            else if (k == "driver" && !string.IsNullOrEmpty(v)) driver = v;
+            else if ((k == "cash collector" || k == "collector") && !string.IsNullOrEmpty(v)) collector = v;
+            else if (k == "route" && !string.IsNullOrEmpty(v)) route = v;
+            else if ((k == "vehicle number" || k == "vehicle no" || k == "vehicle") && !string.IsNullOrEmpty(v)) vehicle = v;
+        }
+
+        int tmpInv = -1, tmpCust = -1;
+        for (int c = 1; c <= maxCol; c++)
+        {
+            string h = ws.Cell(r, c).GetFormattedString().Trim().ToLowerInvariant();
+            if (h.Contains("invoice number") || h == "invoice no" || h == "inv no" || h == "invoice") tmpInv = c;
+            else if (h.Contains("customer name") || h == "customer") tmpCust = c;
+            else if (h.Contains("remark")) colRem = c;
+            else if (h == "town" || h == "city" || h == "area") colTown = c;
+            else if (h == "amount" || h == "value") { if (colAmt < 0) colAmt = c; }
+            else if (h == "#" || h == "no") colRowNo = c;
+            else if (h.Contains("collector")) colCollector = c;
+        }
+        if (tmpInv > 0 && tmpCust > 0)
+        {
+            colInv = tmpInv;
+            colCust = tmpCust;
+            headerRow = r;
+            break;
+        }
+    }
+
+    if (headerRow > 0)
+    {
+        int seq = 1;
+        for (int r = headerRow + 1; r <= maxRow; r++)
+        {
+            string inv = ws.Cell(r, colInv).GetFormattedString().Trim();
+            string cust = ws.Cell(r, colCust).GetFormattedString().Trim();
+            if (string.IsNullOrWhiteSpace(inv) || string.IsNullOrWhiteSpace(cust)) continue;
+            if (inv.StartsWith("Completed", StringComparison.OrdinalIgnoreCase)) continue;
+
+            int rowNo = colRowNo > 0 && int.TryParse(ws.Cell(r, colRowNo).GetFormattedString().Trim(), out var rn) ? rn : seq;
+            rows.Add(new ParsedTruckSheetRowDto(
+                rowNo,
+                inv,
+                null,
+                cust,
+                colRem > 0 ? ws.Cell(r, colRem).GetFormattedString().Trim() : "",
+                colTown > 0 ? ws.Cell(r, colTown).GetFormattedString().Trim() : "",
+                colAmt > 0 ? ParseAmountFlexible(ws.Cell(r, colAmt).GetFormattedString()) : 0,
+                colCollector > 0 ? ws.Cell(r, colCollector).GetFormattedString().Trim() : null
+            ));
+            seq++;
+        }
+    }
+    return rows;
+}
+
+List<ParsedTruckSheetRowDto> ParsePdfRows(byte[] bytes, out string? dateStr, out string? driver, out string? collector, out string? route, out string? vehicle)
+{
+    dateStr = null; driver = null; collector = null; route = null; vehicle = null;
+    var resultRows = new List<ParsedTruckSheetRowDto>();
+    using var doc = PdfDocument.Open(bytes);
+
+    foreach (var page in doc.GetPages())
+    {
+        var words = page.GetWords().ToList();
+        if (words.Count == 0) continue;
+
+        int rotatedCount = words.Count(w => w.TextOrientation == TextOrientation.Rotate90 || w.TextOrientation == TextOrientation.Rotate270);
+        bool isVerticalSheet = rotatedCount > words.Count / 2;
+
+        // Helper to normalize coordinate along (rowAxis, colAxis)
+        double RowCoord(Word w) => isVerticalSheet ? w.BoundingBox.Left : -w.BoundingBox.Bottom;
+        double ColCoord(Word w)
+        {
+            if (!isVerticalSheet) return w.BoundingBox.Left;
+            // In Rotate270, text flows bottom->top? Or top->bottom depending on orientation
+            bool r90 = w.TextOrientation == TextOrientation.Rotate90;
+            return r90 ? w.BoundingBox.Bottom : -w.BoundingBox.Top;
+        }
+
+        // Group words into visual lines using row tolerance
+        var sortedByRow = words.OrderBy(RowCoord).ToList();
+        var visualLines = new List<List<Word>>();
+        foreach (var w in sortedByRow)
+        {
+            double rc = RowCoord(w);
+            var existing = visualLines.FirstOrDefault(line => Math.Abs(RowCoord(line[0]) - rc) < 6.5);
+            if (existing != null) existing.Add(w);
+            else visualLines.Add(new List<Word> { w });
+        }
+
+        // Sort words inside each line along ColCoord; verify direction using "#" vs "Amount" if vertical
+        for (int li = 0; li < visualLines.Count; li++)
+        {
+            visualLines[li] = visualLines[li].OrderBy(ColCoord).ToList();
+        }
+
+        // If vertical sheet and header appears reversed (Amount before Invoice), flip ColCoord sign and RowCoord sign check
+        int headerLineIdx = -1;
+        for (int li = 0; li < visualLines.Count; li++)
+        {
+            string joined = string.Join(" ", visualLines[li].Select(w => w.Text)).ToLowerInvariant();
+            if (joined.Contains("invoice") && (joined.Contains("customer") || joined.Contains("amount")))
+            {
+                headerLineIdx = li;
+                break;
+            }
+        }
+
+        // Extract top metadata from lines before headerLineIdx (or all lines if header not found yet)
+        int metaLimit = headerLineIdx >= 0 ? headerLineIdx : visualLines.Count;
+        for (int li = 0; li < metaLimit; li++)
+        {
+            var lineWords = visualLines[li];
+            string lineText = string.Join(" ", lineWords.Select(w => w.Text));
+
+            void ExtractLabelValue(string labelRegex, ref string? target)
+            {
+                if (!string.IsNullOrEmpty(target)) return;
+                var m = Regex.Match(lineText, labelRegex + @"\s*[:\-]?\s*(.+?)(?=\s+(?:No\.?\s*of|Total|Vehicle|Meter|Driver|Cash\s+Collector|Route|Date)\b|$)", RegexOptions.IgnoreCase);
+                if (m.Success) target = m.Groups[1].Value.Trim();
+            }
+
+            ExtractLabelValue(@"\bDate\b", ref dateStr);
+            ExtractLabelValue(@"\bDriver\b", ref driver);
+            ExtractLabelValue(@"\bCash\s+Collector\b", ref collector);
+            ExtractLabelValue(@"\bRoute\b", ref route);
+            ExtractLabelValue(@"\bVehicle\s+Number\b", ref vehicle);
+        }
+
+        if (headerLineIdx < 0) continue;
+
+        // Detect column boundaries from headerLine words
+        var hdrWords = visualLines[headerLineIdx];
+        double? colSharp = null, colInv = null, colCust = null, colRem = null, colTown = null, colAmt = null, colDelStat = null;
+        for (int wi = 0; wi < hdrWords.Count; wi++)
+        {
+            string t = hdrWords[wi].Text.Trim().ToLowerInvariant();
+            double c = ColCoord(hdrWords[wi]);
+            if (t == "#" && colSharp == null) colSharp = c;
+            else if ((t == "invoice" || t == "inv" || t == "inv." || t.StartsWith("invoice")) && colInv == null) colInv = c;
+            else if (t == "customer" && colCust == null) colCust = c;
+            else if (t.StartsWith("remark") && colRem == null) colRem = c;
+            else if (t == "town" && colTown == null) colTown = c;
+            else if (t == "amount" && colAmt == null) colAmt = c;
+            else if (t == "delivery" && colDelStat == null) colDelStat = c;
+        }
+
+        if (colInv == null || colCust == null) continue;
+
+        // Check orientation: if Amount is < colInv, reverse order means row/col axis inverted (handle cleanly via sorted column list)
+        var colAnchors = new List<(string name, double pos)>();
+        if (colSharp.HasValue) colAnchors.Add(("sharp", colSharp.Value));
+        colAnchors.Add(("inv", colInv.Value));
+        colAnchors.Add(("cust", colCust.Value));
+        if (colRem.HasValue) colAnchors.Add(("rem", colRem.Value));
+        if (colTown.HasValue) colAnchors.Add(("town", colTown.Value));
+        if (colAmt.HasValue) colAnchors.Add(("amt", colAmt.Value));
+        if (colDelStat.HasValue) colAnchors.Add(("delstat", colDelStat.Value));
+        colAnchors = colAnchors.OrderBy(a => a.pos).ToList();
+
+        // Check whether rows below header or above header contain the numbered items
+        bool rowsAfterHeader = headerLineIdx + 1 < visualLines.Count &&
+            visualLines.Skip(headerLineIdx + 1).Take(5).Any(lw => lw.Any(w => int.TryParse(w.Text.Trim(), out _)));
+        var candidateLines = rowsAfterHeader
+            ? visualLines.Skip(headerLineIdx + 1)
+            : visualLines.Take(headerLineIdx).Reverse();
+
+        int seq = 1;
+        foreach (var lw in candidateLines)
+        {
+            string joined = string.Join(" ", lw.Select(w => w.Text));
+            if (joined.Contains("Completed By", StringComparison.OrdinalIgnoreCase) ||
+                joined.Contains("http", StringComparison.OrdinalIgnoreCase) ||
+                joined.Contains("Signature", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            var buckets = new Dictionary<string, List<string>>();
+            foreach (var a in colAnchors) buckets[a.name] = new List<string>();
+
+            foreach (var w in lw)
+            {
+                double wc = ColCoord(w);
+                string bestCol = colAnchors[0].name;
+                for (int ai = 0; ai < colAnchors.Count; ai++)
+                {
+                    if (wc >= colAnchors[ai].pos - 10) bestCol = colAnchors[ai].name;
+                }
+                buckets[bestCol].Add(w.Text);
+            }
+
+            string invText = string.Join(" ", buckets["inv"]).Trim();
+            string custText = string.Join(" ", buckets["cust"]).Trim();
+            if (string.IsNullOrWhiteSpace(invText) || string.IsNullOrWhiteSpace(custText)) continue;
+            if (!Regex.IsMatch(invText, @"\d")) continue;
+
+            string sharpText = buckets.ContainsKey("sharp") ? string.Join(" ", buckets["sharp"]).Trim() : "";
+            int rowNo = int.TryParse(sharpText, out var rn) ? rn : seq;
+            string remText = buckets.ContainsKey("rem") ? string.Join(" ", buckets["rem"]).Trim() : "";
+            string townText = buckets.ContainsKey("town") ? string.Join(" ", buckets["town"]).Trim() : "";
+            string amtText = buckets.ContainsKey("amt") ? string.Join(" ", buckets["amt"]).Trim() : "";
+
+            resultRows.Add(new ParsedTruckSheetRowDto(
+                rowNo,
+                invText,
+                null,
+                custText,
+                remText,
+                townText,
+                ParseAmountFlexible(amtText),
+                null
+            ));
+            seq++;
+        }
+    }
+
+    return resultRows;
+}
+
+// 10a. Parse uploaded Truck Sheet (PDF / XLSX / CSV) in memory and return preview
+List<ParsedTruckSheetRowDto> ParseOcrTextRows(string ocrText, out string? dateStr, out string? driver, out string? collector, out string? route, out string? vehicle)
+{
+    dateStr = null; driver = null; collector = null; route = null; vehicle = null;
+    var resultRows = new List<ParsedTruckSheetRowDto>();
+    var lines = ocrText.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
+                       .Select(l => l.Trim())
+                       .Where(l => !string.IsNullOrWhiteSpace(l))
+                       .ToList();
+
+    int seq = 1;
+    foreach (var rawLine in lines)
+    {
+        string line = Regex.Replace(rawLine.Replace("|", " ").Replace("!", " "), @"\s+", " ").Trim();
+        if (string.IsNullOrWhiteSpace(line)) continue;
+
+        if (dateStr == null)
+        {
+            var dm = Regex.Match(line, @"\bDate\b\s*[:\-]?\s*([0-9]{1,2}[/\-\.][0-9]{1,2}[/\-\.][0-9]{2,4}|[0-9]{4}[/\-\.][0-9]{1,2}[/\-\.][0-9]{1,2})", RegexOptions.IgnoreCase);
+            if (dm.Success) dateStr = dm.Groups[1].Value.Trim();
+        }
+        if (driver == null)
+        {
+            var m = Regex.Match(line, @"\bDriver\b\s*[:\-]?\s*(.+?)(?=\s*(?:No\.?\s*of|Total|Vehicle|Meter|Cash\s+Collector|Route|Date)\b|$)", RegexOptions.IgnoreCase);
+            if (m.Success)
+            {
+                driver = Regex.Replace(m.Groups[1].Value, @"\s*No\.?\s*of.*$", "", RegexOptions.IgnoreCase)
+                              .Trim(' ', ':', '-', '|', '[', ']', '~', '=');
+            }
+        }
+        if (collector == null)
+        {
+            var m = Regex.Match(line, @"\bCash\s+Collector\b\s*[:\-]?\s*(.+?)(?=\s*(?:No\.?\s*of|Total|Vehicle|Meter|Driver|Route|Date)\b|$)", RegexOptions.IgnoreCase);
+            if (m.Success) collector = m.Groups[1].Value.Trim(' ', ':', '-', '|', '[', ']', '~', '=');
+        }
+        if (route == null)
+        {
+            var m = Regex.Match(line, @"\bRoute\b\s*[:\-]?\s*(.+?)(?=\s*(?:No\.?\s*of|Total|Vehicle|Meter|Driver|Cash\s+Collector|Date)\b|$)", RegexOptions.IgnoreCase);
+            if (m.Success) route = m.Groups[1].Value.Trim(' ', ':', '-', '|', '[', ']', '~', '=');
+        }
+        if (vehicle == null)
+        {
+            var m = Regex.Match(line, @"Vehicle\s*(?:Number|No\.?)?\s*[:\-|\s]*([A-Z]{1,3}[-\s]?\d{3,4})", RegexOptions.IgnoreCase);
+            if (m.Success)
+            {
+                vehicle = m.Groups[1].Value.Trim(' ', ':', '-', '|', '[', ']');
+            }
+            else if (resultRows.Count == 0)
+            {
+                var plate = Regex.Match(line, @"\b([A-Z][A-Z0-9]{1,2}[-\s]?\d{4})\b");
+                if (plate.Success && !plate.Groups[1].Value.StartsWith("INV", StringComparison.OrdinalIgnoreCase))
+                {
+                    vehicle = plate.Groups[1].Value.Trim();
+                }
+            }
+        }
+
+        if (line.Contains("Invoice", StringComparison.OrdinalIgnoreCase) && line.Contains("Customer", StringComparison.OrdinalIgnoreCase))
+            continue;
+        if (line.Contains("Total Value", StringComparison.OrdinalIgnoreCase) || line.Contains("Completed By", StringComparison.OrdinalIgnoreCase))
+            continue;
+
+        var invMatch = Regex.Match(line, @"\b(INV[-/\s]?\d{3,}|[A-Z]{2,4}[-/]\d{4,}|\d{5,8})\b", RegexOptions.IgnoreCase);
+        if (!invMatch.Success) continue;
+
+        string invNo = invMatch.Groups[1].Value.Trim();
+        string afterInv = line.Substring(invMatch.Index + invMatch.Length).Trim();
+        double amount = 0;
+        string? matchedAmtToken = null;
+
+        var amtMatch = Regex.Match(afterInv, @"(\d{1,3}(?:,\d{3})+\.\d{2}|\d+\.\d{2})");
+        if (amtMatch.Success)
+        {
+            matchedAmtToken = amtMatch.Groups[1].Value;
+            double.TryParse(matchedAmtToken.Replace(",", ""), System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out amount);
+        }
+        else
+        {
+            // OCR sometimes drops the decimal dot in numbers like 1913870 -> 19138.70 or 109560208 -> 1095602.08
+            var noDotMatch = Regex.Match(afterInv, @"\b(\d{5,10})\b(?:\s*[^\d]*)$");
+            if (noDotMatch.Success && long.TryParse(noDotMatch.Groups[1].Value, out var cents))
+            {
+                matchedAmtToken = noDotMatch.Groups[1].Value;
+                amount = cents / 100.0;
+            }
+        }
+
+        string rest = afterInv;
+        if (matchedAmtToken != null)
+        {
+            int idxInRest = rest.IndexOf(matchedAmtToken, StringComparison.Ordinal);
+            if (idxInRest >= 0)
+            {
+                rest = (rest.Substring(0, idxInRest) + " " + rest.Substring(idxInRest + matchedAmtToken.Length)).Trim();
+            }
+        }
+        rest = Regex.Replace(rest, @"\s+", " ").Trim(' ', '-', '|', '=', '.', '[', ']', '~');
+        if (string.IsNullOrWhiteSpace(rest)) rest = "Customer";
+
+        resultRows.Add(new ParsedTruckSheetRowDto(seq++, invNo, null, rest, "", "", amount, collector));
+    }
+
+    return resultRows;
+}
+
+app.MapPost("/api/delivery/truck-sheets/parse", async (ParseTruckSheetRequest req) =>
+{
+    if (string.IsNullOrWhiteSpace(req.FileBase64))
+        return Results.BadRequest(new { success = false, error = "File content is empty." });
+
+    try
+    {
+        byte[] bytes = Convert.FromBase64String(req.FileBase64);
+        string ext = Path.GetExtension(req.FileName ?? "").ToLowerInvariant();
+
+        string? dateStr = null, driver = null, collector = null, route = null, vehicle = null;
+        List<ParsedTruckSheetRowDto> rows;
+
+        if (!string.IsNullOrWhiteSpace(req.OcrText))
+            rows = ParseOcrTextRows(req.OcrText, out dateStr, out driver, out collector, out route, out vehicle);
+        else if (ext == ".pdf")
+            rows = ParsePdfRows(bytes, out dateStr, out driver, out collector, out route, out vehicle);
+        else if (ext == ".xlsx" || ext == ".xlsm")
+            rows = ParseExcelRows(bytes, out dateStr, out driver, out collector, out route, out vehicle);
+        else
+            rows = ParseCsvRows(bytes, out dateStr, out driver, out collector, out route, out vehicle);
+
+        if (rows.Count == 0)
+        {
+            bool needsOcr = false;
+            string diag = "";
+            if (ext == ".pdf" && string.IsNullOrWhiteSpace(req.OcrText))
+            {
+                using var d = PdfDocument.Open(bytes);
+                var p1 = d.GetPages().FirstOrDefault();
+                var w1 = p1?.GetWords().ToList() ?? new List<Word>();
+                if (w1.Count == 0) needsOcr = true;
+                diag = $" [PDF pages={d.NumberOfPages}, words={w1.Count}]";
+            }
+            return Results.BadRequest(new { success = false, needsOcr, error = "Could not detect any invoice rows in this Truck Sheet. Ensure columns 'Invoice Number' and 'Customer Name' are present." + diag });
+        }
+
+        DateTime deliveryDate = ParseDeliveryDateFlexible(dateStr);
+
+        // Try matching Cash Collector against Collectors table & CustomerCode against MainERP customers
+        using var conn = new SqlConnection(connectionString);
+        await conn.OpenAsync();
+
+        string? matchedCollectorId = null;
+        string matchedCollectorName = collector ?? "";
+        var allCollectors = new List<(string id, string username, string fullName)>();
+        using (var cCmd = conn.CreateCommand())
+        {
+            cCmd.CommandText = "SELECT CollectorId, Username, FullName FROM Collectors WHERE IsActive = 1";
+            using var r = await cCmd.ExecuteReaderAsync();
+            while (await r.ReadAsync())
+            {
+                allCollectors.Add((r["CollectorId"].ToString()!, r["Username"].ToString()!, r["FullName"].ToString()!));
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(collector))
+        {
+            string cleanCol = collector.Trim().ToLowerInvariant();
+            var match = allCollectors.FirstOrDefault(c =>
+                c.fullName.ToLowerInvariant().Contains(cleanCol) ||
+                cleanCol.Contains(c.fullName.ToLowerInvariant()) ||
+                c.username.ToLowerInvariant() == cleanCol ||
+                c.id.ToLowerInvariant() == cleanCol);
+            if (!string.IsNullOrEmpty(match.id))
+            {
+                matchedCollectorId = match.id;
+                matchedCollectorName = match.fullName;
+            }
+        }
+
+        double totalValue = rows.Sum(x => x.InvoiceAmount);
+        int outlets = rows.Select(x => x.CustomerName.Trim().ToLowerInvariant()).Distinct().Count();
+
+        return Results.Ok(new
+        {
+            success = true,
+            deliveryDate = deliveryDate.ToString("yyyy-MM-dd"),
+            driverName = driver ?? "",
+            collectorId = matchedCollectorId,
+            collectorName = matchedCollectorName,
+            routeName = route ?? "",
+            vehicleNumber = vehicle ?? "",
+            totalOutlets = outlets,
+            totalOrders = rows.Count,
+            totalValue,
+            rows = rows.Select(x => new
+            {
+                rowNo = x.RowNo,
+                invoiceNo = x.InvoiceNo,
+                customerCode = x.CustomerCode ?? "",
+                customerName = x.CustomerName,
+                remarks = x.Remarks,
+                town = x.Town,
+                invoiceAmount = x.InvoiceAmount,
+                collectorName = x.CollectorName
+            })
+        });
+    }
+    catch (Exception ex)
+    {
+        Console.WriteLine($"[POST /api/delivery/truck-sheets/parse Error]: {ex.Message}");
+        return Results.BadRequest(new { success = false, error = $"Failed to parse Truck Sheet: {ex.Message}" });
+    }
+});
+
+// 10b. Confirm & Save Truck Sheet Assignments to Database
+app.MapPost("/api/delivery/truck-sheets/confirm", async (ConfirmTruckSheetRequest req) =>
+{
+    if (req.Rows == null || req.Rows.Count == 0)
+        return Results.BadRequest(new { success = false, error = "Truck sheet contains no invoice rows." });
+
+    try
+    {
+        using var conn = new SqlConnection(connectionString);
+        await conn.OpenAsync();
+
+        DateTime deliveryDate = ParseDeliveryDateFlexible(req.DeliveryDate);
+        string sheetCode = $"TS-{deliveryDate:yyyyMMdd}-{DateTime.Now:HHmmss}";
+        double totalValue = req.Rows.Sum(r => r.InvoiceAmount);
+        int totalOutlets = req.Rows.Select(r => r.CustomerName.Trim().ToLowerInvariant()).Distinct().Count();
+
+        int truckSheetId = 0;
+        using (var tsCmd = conn.CreateCommand())
+        {
+            tsCmd.CommandText = @"
+                INSERT INTO DeliveryTruckSheets (SheetCode, DeliveryDate, DriverName, CollectorId, CollectorName, RouteName, VehicleNumber, TotalOutlets, TotalOrders, TotalValue, SourceFileName, UploadedBy)
+                VALUES (@code, @date, @driver, @colId, @colName, @route, @veh, @outlets, @orders, @val, @src, @upBy);
+                SELECT SCOPE_IDENTITY();";
+            tsCmd.Parameters.AddWithValue("@code", sheetCode);
+            tsCmd.Parameters.AddWithValue("@date", deliveryDate);
+            tsCmd.Parameters.AddWithValue("@driver", (object?)req.DriverName ?? DBNull.Value);
+            tsCmd.Parameters.AddWithValue("@colId", (object?)req.CollectorId ?? DBNull.Value);
+            tsCmd.Parameters.AddWithValue("@colName", req.CollectorName ?? "");
+            tsCmd.Parameters.AddWithValue("@route", (object?)req.RouteName ?? DBNull.Value);
+            tsCmd.Parameters.AddWithValue("@veh", (object?)req.VehicleNumber ?? DBNull.Value);
+            tsCmd.Parameters.AddWithValue("@outlets", totalOutlets);
+            tsCmd.Parameters.AddWithValue("@orders", req.Rows.Count);
+            tsCmd.Parameters.AddWithValue("@val", totalValue);
+            tsCmd.Parameters.AddWithValue("@src", (object?)req.SourceFileName ?? DBNull.Value);
+            tsCmd.Parameters.AddWithValue("@upBy", (object?)req.UploadedBy ?? DBNull.Value);
+            var res = await tsCmd.ExecuteScalarAsync();
+            truckSheetId = Convert.ToInt32(res);
+        }
+
+        foreach (var row in req.Rows)
+        {
+            using var aCmd = conn.CreateCommand();
+            aCmd.CommandText = @"
+                INSERT INTO DeliveryAssignments
+                    (TruckSheetId, RowNo, InvoiceNo, CustomerCode, CustomerName, Remarks, Town, InvoiceAmount, CollectorId, CollectorName, DeliveryDate, DeliveryStatus, VerificationStatus)
+                VALUES
+                    (@tsId, @rowNo, @invNo, @custCode, @custName, @rem, @town, @amt, @colId, @colName, @date, 'AWAITING_ACTION', 'PENDING')";
+            aCmd.Parameters.AddWithValue("@tsId", truckSheetId);
+            aCmd.Parameters.AddWithValue("@rowNo", row.RowNo);
+            aCmd.Parameters.AddWithValue("@invNo", row.InvoiceNo.Trim());
+            aCmd.Parameters.AddWithValue("@custCode", (object?)row.CustomerCode ?? DBNull.Value);
+            aCmd.Parameters.AddWithValue("@custName", row.CustomerName.Trim());
+            aCmd.Parameters.AddWithValue("@rem", (object?)row.Remarks ?? DBNull.Value);
+            aCmd.Parameters.AddWithValue("@town", (object?)row.Town ?? DBNull.Value);
+            aCmd.Parameters.AddWithValue("@amt", row.InvoiceAmount);
+            aCmd.Parameters.AddWithValue("@colId", (object?)req.CollectorId ?? DBNull.Value);
+            aCmd.Parameters.AddWithValue("@colName", string.IsNullOrWhiteSpace(row.CollectorName) ? (req.CollectorName ?? "") : row.CollectorName);
+            aCmd.Parameters.AddWithValue("@date", deliveryDate);
+            await aCmd.ExecuteNonQueryAsync();
+        }
+
+        return Results.Ok(new
+        {
+            success = true,
+            truckSheetId,
+            sheetCode,
+            assignedCount = req.Rows.Count,
+            message = $"Truck Sheet '{sheetCode}' uploaded and {req.Rows.Count} invoices assigned to {req.CollectorName}!"
+        });
+    }
+    catch (Exception ex)
+    {
+        Console.WriteLine($"[POST /api/delivery/truck-sheets/confirm Error]: {ex.Message}");
+        return Results.Problem(ex.Message);
+    }
+});
+
+// 10c. Collector's Assigned Deliveries List
+app.MapGet("/api/delivery/collector/{collectorId}", async (string collectorId, string? fullName) =>
+{
+    try
+    {
+        using var conn = new SqlConnection(connectionString);
+        await conn.OpenAsync();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = @"
+            SELECT a.Id, a.TruckSheetId, ts.SheetCode, ts.DriverName, ts.RouteName, ts.VehicleNumber,
+                   a.RowNo, a.InvoiceNo, a.CustomerCode, a.CustomerName, a.Remarks, a.Town, a.InvoiceAmount,
+                   a.CollectorId, a.CollectorName, a.DeliveryDate, a.DeliveryStatus, a.VerificationStatus,
+                   a.StatusNotes, a.ExceptionReason, a.UpdatedAt, a.UploadedAt
+            FROM DeliveryAssignments a
+            LEFT JOIN DeliveryTruckSheets ts ON a.TruckSheetId = ts.Id
+            WHERE (LOWER(LTRIM(RTRIM(ISNULL(a.CollectorId, '')))) = LOWER(LTRIM(RTRIM(@cId)))
+                   OR (@fName <> '' AND LOWER(LTRIM(RTRIM(a.CollectorName))) LIKE '%' + LOWER(LTRIM(RTRIM(@fName))) + '%'))
+            ORDER BY a.DeliveryDate DESC, a.TruckSheetId DESC, a.RowNo ASC";
+        cmd.Parameters.AddWithValue("@cId", collectorId.Trim());
+        cmd.Parameters.AddWithValue("@fName", (fullName ?? "").Trim());
+
+        using var reader = await cmd.ExecuteReaderAsync();
+        var list = new List<object>();
+        while (await reader.ReadAsync())
+        {
+            // Strict Section 6 access control: Do NOT expose DriveFileId/DriveViewUrl to Cash Collectors!
+            list.Add(new
+            {
+                id = Convert.ToInt32(reader["Id"]),
+                truckSheetId = Convert.ToInt32(reader["TruckSheetId"]),
+                sheetCode = reader["SheetCode"]?.ToString() ?? "",
+                driverName = reader["DriverName"]?.ToString() ?? "",
+                routeName = reader["RouteName"]?.ToString() ?? "",
+                vehicleNumber = reader["VehicleNumber"]?.ToString() ?? "",
+                rowNo = Convert.ToInt32(reader["RowNo"]),
+                invoiceNo = reader["InvoiceNo"].ToString()!,
+                customerCode = reader["CustomerCode"]?.ToString() ?? "",
+                customerName = reader["CustomerName"].ToString()!,
+                remarks = reader["Remarks"]?.ToString() ?? "",
+                town = reader["Town"]?.ToString() ?? "",
+                invoiceAmount = Convert.ToDouble(reader["InvoiceAmount"]),
+                collectorId = reader["CollectorId"]?.ToString() ?? "",
+                collectorName = reader["CollectorName"].ToString()!,
+                deliveryDate = Convert.ToDateTime(reader["DeliveryDate"]).ToString("yyyy-MM-dd"),
+                deliveryStatus = reader["DeliveryStatus"].ToString()!,
+                verificationStatus = reader["VerificationStatus"].ToString()!,
+                statusNotes = reader["StatusNotes"]?.ToString() ?? "",
+                exceptionReason = reader["ExceptionReason"]?.ToString() ?? "",
+                updatedAt = Convert.ToDateTime(reader["UpdatedAt"]).ToString("o"),
+                uploadedAt = reader["UploadedAt"] != DBNull.Value ? Convert.ToDateTime(reader["UploadedAt"]).ToString("o") : null
+            });
+        }
+        return Results.Ok(list);
+    }
+    catch (Exception ex)
+    {
+        return Results.Problem(ex.Message);
+    }
+});
+
+// 10d. Upload Signed Invoice PDF Scan (OCR Verified + Duplicate Prevention + <InvoiceNo>.pdf Naming + Direct Drive Upload)
+app.MapPost("/api/delivery/assignments/{id:int}/upload-scan", async (int id, DeliveryScanUploadRequest req) =>
+{
+    if (string.IsNullOrWhiteSpace(req.FileBase64))
+        return Results.BadRequest(new { success = false, error = "Scanned PDF data is empty." });
+
+    try
+    {
+        using var conn = new SqlConnection(connectionString);
+        await conn.OpenAsync();
+
+        string invoiceNo = "", customerName = "", customerCode = "", collectorId = "", collectorName = "", currentStatus = "", existingDriveId = "";
+        DateTime deliveryDate = DateTime.Today;
+
+        using (var fetchCmd = conn.CreateCommand())
+        {
+            fetchCmd.CommandText = "SELECT InvoiceNo, CustomerName, CustomerCode, CollectorId, CollectorName, DeliveryDate, DeliveryStatus, DriveFileId FROM DeliveryAssignments WHERE Id = @id";
+            fetchCmd.Parameters.AddWithValue("@id", id);
+            using var r = await fetchCmd.ExecuteReaderAsync();
+            if (!await r.ReadAsync())
+                return Results.NotFound(new { success = false, error = "Delivery assignment not found." });
+
+            invoiceNo = r["InvoiceNo"].ToString()!;
+            customerName = r["CustomerName"].ToString()!;
+            customerCode = r["CustomerCode"]?.ToString() ?? "";
+            collectorId = r["CollectorId"]?.ToString() ?? req.CollectorId ?? "";
+            collectorName = r["CollectorName"].ToString()!;
+            deliveryDate = Convert.ToDateTime(r["DeliveryDate"]);
+            currentStatus = r["DeliveryStatus"].ToString()!;
+            existingDriveId = r["DriveFileId"]?.ToString() ?? "";
+        }
+
+        // Duplicate Upload Prevention (Section 5)
+        if (currentStatus.Equals("SCANNED_UPLOADED", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(existingDriveId))
+        {
+            return Results.Conflict(new
+            {
+                success = false,
+                error = $"Duplicate upload blocked: Signed document for Invoice '{invoiceNo}' has already been uploaded. Collectors cannot replace or delete uploaded documents."
+            });
+        }
+
+        bool isManualRequest = string.Equals(req.VerificationMode, "MANUAL_REQUEST", StringComparison.OrdinalIgnoreCase);
+        if (!isManualRequest)
+        {
+            // Enforce OCR invoice number verification
+            string normTarget = NormalizeAlphanumeric(invoiceNo);
+            string normOcr = NormalizeAlphanumeric(req.OcrDetectedInvoiceNo);
+            string normFullText = NormalizeAlphanumeric(req.OcrFullText);
+            if (string.IsNullOrEmpty(normTarget) ||
+                (!normOcr.Contains(normTarget) && !normFullText.Contains(normTarget)))
+            {
+                return Results.BadRequest(new
+                {
+                    success = false,
+                    error = $"OCR verification failed: Scanned document does not match Invoice '{invoiceNo}'. Detected: '{req.OcrDetectedInvoiceNo ?? "Unreadable"}'."
+                });
+            }
+        }
+
+        byte[] pdfBytes = Convert.FromBase64String(req.FileBase64);
+        string safeInvName = Regex.Replace(invoiceNo.Trim(), @"[^a-zA-Z0-9._-]+", "-").Trim('-');
+        string driveFileName = $"{safeInvName}.pdf";
+        string description = $"JayPharma Signed Invoice | Invoice: {invoiceNo} | Customer: {customerName} ({customerCode}) | Date: {deliveryDate:yyyy-MM-dd} | Collector: {collectorName} ({collectorId})";
+
+        var (ok, driveFileId, driveViewUrl, driveErr) = await UploadBytesToGoogleDriveAsync(conn, pdfBytes, driveFileName, "application/pdf", description);
+        if (!ok)
+        {
+            // Record scan/upload error in DB for reconciliation visibility
+            using var errCmd = conn.CreateCommand();
+            errCmd.CommandText = "UPDATE DeliveryAssignments SET DeliveryStatus = 'SCAN_UPLOAD_ERROR', StatusNotes = @err, UpdatedAt = GETDATE() WHERE Id = @id";
+            errCmd.Parameters.AddWithValue("@id", id);
+            errCmd.Parameters.AddWithValue("@err", driveErr ?? "Drive upload failed");
+            await errCmd.ExecuteNonQueryAsync();
+
+            return Results.BadRequest(new { success = false, error = driveErr });
+        }
+
+        string nextStatus = isManualRequest ? "DELIVERED_NO_PROOF" : "SCANNED_UPLOADED";
+        string nextVerif = isManualRequest ? "MANUAL_VERIFICATION_REQUESTED" : "OCR_MATCHED";
+
+        using (var upCmd = conn.CreateCommand())
+        {
+            upCmd.CommandText = @"
+                UPDATE DeliveryAssignments
+                SET DeliveryStatus = @status,
+                    VerificationStatus = @verif,
+                    OcrDetectedInvoiceNo = @ocrInv,
+                    DriveFileId = @dId,
+                    DriveFileName = @dName,
+                    DriveViewUrl = @dUrl,
+                    StatusNotes = @notes,
+                    UpdatedAt = GETDATE(),
+                    UploadedAt = GETDATE()
+                WHERE Id = @id";
+            upCmd.Parameters.AddWithValue("@id", id);
+            upCmd.Parameters.AddWithValue("@status", nextStatus);
+            upCmd.Parameters.AddWithValue("@verif", nextVerif);
+            upCmd.Parameters.AddWithValue("@ocrInv", (object?)req.OcrDetectedInvoiceNo ?? DBNull.Value);
+            upCmd.Parameters.AddWithValue("@dId", driveFileId);
+            upCmd.Parameters.AddWithValue("@dName", driveFileName);
+            upCmd.Parameters.AddWithValue("@dUrl", driveViewUrl);
+            upCmd.Parameters.AddWithValue("@notes", isManualRequest ? "Pending Head Office manual verification of scanned PDF." : "Verified via OCR & uploaded to Google Drive.");
+            await upCmd.ExecuteNonQueryAsync();
+        }
+
+        return Results.Ok(new
+        {
+            success = true,
+            fileName = driveFileName,
+            deliveryStatus = nextStatus,
+            verificationStatus = nextVerif,
+            message = isManualRequest
+                ? $"Scan '{driveFileName}' submitted for Head Office Manual Verification."
+                : $"Invoice '{invoiceNo}' verified and uploaded as '{driveFileName}'!"
+        });
+    }
+    catch (Exception ex)
+    {
+        Console.WriteLine($"[POST /api/delivery/assignments/{id}/upload-scan Error]: {ex.Message}");
+        return Results.Problem(ex.Message);
+    }
+});
+
+// 10e. Collector Status Update (Not Delivered / Delivered without proof)
+app.MapPost("/api/delivery/assignments/{id:int}/status", async (int id, UpdateDeliveryStatusRequest req) =>
+{
+    try
+    {
+        using var conn = new SqlConnection(connectionString);
+        await conn.OpenAsync();
+        using var checkCmd = conn.CreateCommand();
+        checkCmd.CommandText = "SELECT DeliveryStatus FROM DeliveryAssignments WHERE Id = @id";
+        checkCmd.Parameters.AddWithValue("@id", id);
+        var cur = (await checkCmd.ExecuteScalarAsync())?.ToString();
+        if (cur == null) return Results.NotFound(new { error = "Assignment not found." });
+        if (cur == "SCANNED_UPLOADED")
+            return Results.Conflict(new { error = "Cannot modify an invoice whose signed scan has already been uploaded." });
+
+        using var upCmd = conn.CreateCommand();
+        upCmd.CommandText = @"
+            UPDATE DeliveryAssignments
+            SET DeliveryStatus = @status,
+                StatusNotes = @notes,
+                UpdatedAt = GETDATE()
+            WHERE Id = @id";
+        upCmd.Parameters.AddWithValue("@id", id);
+        upCmd.Parameters.AddWithValue("@status", req.DeliveryStatus.Trim());
+        upCmd.Parameters.AddWithValue("@notes", (object?)req.Notes ?? DBNull.Value);
+        await upCmd.ExecuteNonQueryAsync();
+        return Results.Ok(new { success = true });
+    }
+    catch (Exception ex)
+    {
+        return Results.Problem(ex.Message);
+    }
+});
+
+// 10f. Head Office Reconciliation & Searchable Historical Archive
+app.MapGet("/api/delivery/reconciliation", async (string? search, string? date, string? collectorId, string? status) =>
+{
+    try
+    {
+        using var conn = new SqlConnection(connectionString);
+        await conn.OpenAsync();
+
+        using var cmd = conn.CreateCommand();
+        var sb = new StringBuilder(@"
+            SELECT a.Id, a.TruckSheetId, ts.SheetCode, ts.DriverName, ts.RouteName, ts.VehicleNumber,
+                   a.RowNo, a.InvoiceNo, a.CustomerCode, a.CustomerName, a.Remarks, a.Town, a.InvoiceAmount,
+                   a.CollectorId, a.CollectorName, a.DeliveryDate, a.DeliveryStatus, a.VerificationStatus,
+                   a.OcrDetectedInvoiceNo, a.DriveFileId, a.DriveFileName, a.DriveViewUrl,
+                   a.StatusNotes, a.ExceptionReason, a.AuthorizedBy, a.UpdatedAt, a.UploadedAt
+            FROM DeliveryAssignments a
+            LEFT JOIN DeliveryTruckSheets ts ON a.TruckSheetId = ts.Id
+            WHERE 1=1");
+
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            sb.Append(@" AND (
+                a.InvoiceNo LIKE '%' + @search + '%' OR
+                a.CustomerName LIKE '%' + @search + '%' OR
+                ISNULL(a.CustomerCode, '') LIKE '%' + @search + '%' OR
+                a.CollectorName LIKE '%' + @search + '%'
+            )");
+            cmd.Parameters.AddWithValue("@search", search.Trim());
+        }
+        if (!string.IsNullOrWhiteSpace(date) && DateTime.TryParse(date, out var parsedDt))
+        {
+            sb.Append(" AND a.DeliveryDate = @date");
+            cmd.Parameters.AddWithValue("@date", parsedDt.Date);
+        }
+        if (!string.IsNullOrWhiteSpace(collectorId) && !collectorId.Equals("ALL", StringComparison.OrdinalIgnoreCase))
+        {
+            sb.Append(" AND (LOWER(LTRIM(RTRIM(ISNULL(a.CollectorId,'')))) = LOWER(@cId) OR LOWER(a.CollectorName) LIKE '%' + LOWER(@cId) + '%')");
+            cmd.Parameters.AddWithValue("@cId", collectorId.Trim());
+        }
+        if (!string.IsNullOrWhiteSpace(status) && !status.Equals("ALL", StringComparison.OrdinalIgnoreCase))
+        {
+            sb.Append(" AND a.DeliveryStatus = @status");
+            cmd.Parameters.AddWithValue("@status", status.Trim());
+        }
+
+        sb.Append(" ORDER BY a.DeliveryDate DESC, a.TruckSheetId DESC, a.RowNo ASC");
+        cmd.CommandText = sb.ToString();
+
+        var items = new List<Dictionary<string, object?>>();
+        using (var reader = await cmd.ExecuteReaderAsync())
+        {
+            while (await reader.ReadAsync())
+            {
+                items.Add(new Dictionary<string, object?>
+                {
+                    ["id"] = Convert.ToInt32(reader["Id"]),
+                    ["truckSheetId"] = Convert.ToInt32(reader["TruckSheetId"]),
+                    ["sheetCode"] = reader["SheetCode"]?.ToString() ?? "",
+                    ["driverName"] = reader["DriverName"]?.ToString() ?? "",
+                    ["routeName"] = reader["RouteName"]?.ToString() ?? "",
+                    ["vehicleNumber"] = reader["VehicleNumber"]?.ToString() ?? "",
+                    ["rowNo"] = Convert.ToInt32(reader["RowNo"]),
+                    ["invoiceNo"] = reader["InvoiceNo"].ToString(),
+                    ["customerCode"] = reader["CustomerCode"]?.ToString() ?? "",
+                    ["customerName"] = reader["CustomerName"].ToString(),
+                    ["remarks"] = reader["Remarks"]?.ToString() ?? "",
+                    ["town"] = reader["Town"]?.ToString() ?? "",
+                    ["invoiceAmount"] = Convert.ToDouble(reader["InvoiceAmount"]),
+                    ["collectorId"] = reader["CollectorId"]?.ToString() ?? "",
+                    ["collectorName"] = reader["CollectorName"].ToString(),
+                    ["deliveryDate"] = Convert.ToDateTime(reader["DeliveryDate"]).ToString("yyyy-MM-dd"),
+                    ["deliveryStatus"] = reader["DeliveryStatus"].ToString(),
+                    ["verificationStatus"] = reader["VerificationStatus"].ToString(),
+                    ["ocrDetectedInvoiceNo"] = reader["OcrDetectedInvoiceNo"]?.ToString(),
+                    ["driveFileId"] = reader["DriveFileId"]?.ToString(),
+                    ["driveFileName"] = reader["DriveFileName"]?.ToString(),
+                    ["driveViewUrl"] = reader["DriveViewUrl"]?.ToString(),
+                    ["statusNotes"] = reader["StatusNotes"]?.ToString(),
+                    ["exceptionReason"] = reader["ExceptionReason"]?.ToString(),
+                    ["authorizedBy"] = reader["AuthorizedBy"]?.ToString(),
+                    ["updatedAt"] = Convert.ToDateTime(reader["UpdatedAt"]).ToString("o"),
+                    ["uploadedAt"] = reader["UploadedAt"] != DBNull.Value ? Convert.ToDateTime(reader["UploadedAt"]).ToString("o") : null
+                });
+            }
+        }
+
+        int total = items.Count;
+        int scanned = items.Count(i => (string?)i["deliveryStatus"] == "SCANNED_UPLOADED");
+        int deliveredNoProof = items.Count(i => (string?)i["deliveryStatus"] == "DELIVERED_NO_PROOF");
+        int notDelivered = items.Count(i => (string?)i["deliveryStatus"] == "NOT_DELIVERED");
+        int errors = items.Count(i => (string?)i["deliveryStatus"] == "SCAN_UPLOAD_ERROR");
+        int awaiting = items.Count(i => (string?)i["deliveryStatus"] == "AWAITING_ACTION");
+        int exceptions = items.Count(i => (string?)i["deliveryStatus"] == "AUTHORISED_EXCEPTION");
+        int manualPending = items.Count(i => (string?)i["verificationStatus"] == "MANUAL_VERIFICATION_REQUESTED");
+
+        return Results.Ok(new
+        {
+            summary = new { total, scanned, deliveredNoProof, notDelivered, errors, awaiting, exceptions, manualPending },
+            items
+        });
+    }
+    catch (Exception ex)
+    {
+        return Results.Problem(ex.Message);
+    }
+});
+
+// 10g. Head Office Authorization: Approve Manual Verification / Reject Rescan / Record Exception
+app.MapPost("/api/delivery/assignments/{id:int}/authorize", async (int id, AuthorizeDeliveryRequest req) =>
+{
+    try
+    {
+        using var conn = new SqlConnection(connectionString);
+        await conn.OpenAsync();
+        using var cmd = conn.CreateCommand();
+        string action = (req.Action ?? "").Trim().ToUpperInvariant();
+
+        if (action == "APPROVE_MANUAL")
+        {
+            cmd.CommandText = @"
+                UPDATE DeliveryAssignments
+                SET DeliveryStatus = 'SCANNED_UPLOADED',
+                    VerificationStatus = 'MANUALLY_AUTHORIZED',
+                    AuthorizedBy = @authBy,
+                    StatusNotes = @notes,
+                    UpdatedAt = GETDATE()
+                WHERE Id = @id";
+        }
+        else if (action == "REJECT_RESCAN")
+        {
+            cmd.CommandText = @"
+                UPDATE DeliveryAssignments
+                SET DeliveryStatus = 'SCAN_UPLOAD_ERROR',
+                    VerificationStatus = 'MISMATCH_BLOCKED',
+                    DriveFileId = NULL,
+                    DriveFileName = NULL,
+                    DriveViewUrl = NULL,
+                    AuthorizedBy = @authBy,
+                    StatusNotes = @notes,
+                    UpdatedAt = GETDATE()
+                WHERE Id = @id";
+        }
+        else // RECORD_EXCEPTION
+        {
+            cmd.CommandText = @"
+                UPDATE DeliveryAssignments
+                SET DeliveryStatus = 'AUTHORISED_EXCEPTION',
+                    ExceptionReason = @notes,
+                    AuthorizedBy = @authBy,
+                    UpdatedAt = GETDATE()
+                WHERE Id = @id";
+        }
+
+        cmd.Parameters.AddWithValue("@id", id);
+        cmd.Parameters.AddWithValue("@authBy", req.AuthorizedBy ?? "Head Office");
+        cmd.Parameters.AddWithValue("@notes", req.Notes ?? "");
+        await cmd.ExecuteNonQueryAsync();
+        return Results.Ok(new { success = true });
+    }
+    catch (Exception ex)
+    {
+        return Results.Problem(ex.Message);
+    }
+});
+
 app.Run();
 
 // DTO Models
@@ -3135,4 +4214,52 @@ record UploadDriveDocumentRequest(
     string? FileName,
     string? MimeType,
     string FileBase64
+);
+
+record ParsedTruckSheetRowDto(
+    int RowNo,
+    string InvoiceNo,
+    string? CustomerCode,
+    string CustomerName,
+    string Remarks,
+    string Town,
+    double InvoiceAmount,
+    string? CollectorName
+);
+
+record ParseTruckSheetRequest(
+    string? FileName,
+    string FileBase64,
+    string? OcrText = null
+);
+
+record ConfirmTruckSheetRequest(
+    string DeliveryDate,
+    string? DriverName,
+    string? CollectorId,
+    string CollectorName,
+    string? RouteName,
+    string? VehicleNumber,
+    string? SourceFileName,
+    string? UploadedBy,
+    List<ParsedTruckSheetRowDto> Rows
+);
+
+record DeliveryScanUploadRequest(
+    string FileBase64,
+    string? OcrDetectedInvoiceNo,
+    string? OcrFullText,
+    string? VerificationMode,
+    string? CollectorId
+);
+
+record UpdateDeliveryStatusRequest(
+    string DeliveryStatus,
+    string? Notes
+);
+
+record AuthorizeDeliveryRequest(
+    string Action,
+    string? AuthorizedBy,
+    string? Notes
 );

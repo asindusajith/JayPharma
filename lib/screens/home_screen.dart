@@ -11,6 +11,7 @@ import '../services/location_service.dart';
 import '../services/bluetooth_printer_service.dart';
 import 'payment/select_customer_screen.dart';
 import 'receipts/receipts_screen.dart';
+import 'delivery/delivery_management_screen.dart';
 import 'customers/customers_screen.dart';
 import 'day_end/day_end_screen.dart';
 import 'dashboard/dashboard_screen.dart';
@@ -731,7 +732,29 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
                 const SizedBox(height: 10),
 
-                // Option 3: Customers (View customer outstanding balances)
+                // Option 3: Delivery Management (Standalone Delivery & Document Scanning Module)
+                _buildActionCard(
+                  context,
+                  title: 'Delivery Management',
+                  subtitle: (appState.isAdmin || appState.isSupervisor || appState.isManager)
+                      ? (lang == 'si'
+                          ? 'Truck Sheet, බෙදාහැරීම් සහ ස්කෑන් ලේඛනාගාරය'
+                          : 'Truck sheets, invoice scans & reconciliation')
+                      : (lang == 'si'
+                          ? 'Deliveries — පැවරූ ඉන්වොයිසි ස්කෑන් කරන්න'
+                          : 'Deliveries — Scan & submit signed invoices'),
+                  icon: Icons.local_shipping_outlined,
+                  color: const Color(0xFF2563EB),
+                  onTap: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(builder: (_) => const DeliveryManagementScreen()),
+                    );
+                  },
+                ),
+                const SizedBox(height: 10),
+
+                // Option 4: Customers (View customer outstanding balances)
                 _buildActionCard(
                   context,
                   title: LocalizationService.tr('customers', lang: lang),
