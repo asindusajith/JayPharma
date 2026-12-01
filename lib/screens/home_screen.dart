@@ -33,11 +33,13 @@ class _HomeScreenState extends State<HomeScreen> {
       appState.fetchRealtimeReceipts();
       appState.fetchRealtimeCustomers();
       appState.fetchAllUsers();
-      if (!appState.isAdmin && !appState.isGpsOnline) {
+      if (!appState.isAdmin && !appState.isSupervisor && !appState.isGpsOnline) {
         appState.requestAndConnectGps();
       }
-      if (!appState.isAdmin) {
+      if (!appState.isAdmin && !appState.isSupervisor) {
         appState.checkDayEndStatus();
+      } else {
+        appState.startManagerAccessPolling();
       }
       // Silently auto-connect to paired/saved Bluetooth receipt printer in background
       BluetoothPrinterService.autoConnectToSavedPrinter();
@@ -48,6 +50,7 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget build(BuildContext context) {
     final appState = Provider.of<AppState>(context);
     final lang = appState.currentLanguage;
+    final isSi = lang == 'si';
     final currency = NumberFormat('#,##0.00', 'en_US');
 
     final todaySummary = appState.calculateDayEndSummary(DateTime.now());
@@ -82,6 +85,36 @@ class _HomeScreenState extends State<HomeScreen> {
               ],
             ),
           ),
+          // Pending Access Requests Badge - MANAGERS & ADMIN
+          if ((appState.isManager || appState.isAdmin || appState.isSupervisor) &&
+              appState.pendingAccessRequests.isNotEmpty)
+            Stack(
+              alignment: Alignment.center,
+              children: [
+                IconButton(
+                  icon: const Icon(Icons.how_to_reg_rounded, color: Color(0xFF86EFAC)),
+                  tooltip: isSi ? 'දින ආරම්භක අවසර ඉල්ලීම්' : 'Day-Start Access Requests',
+                  onPressed: () {},
+                ),
+                Positioned(
+                  top: 8,
+                  right: 8,
+                  child: Container(
+                    padding: const EdgeInsets.all(4),
+                    decoration: const BoxDecoration(
+                      color: Color(0xFFEF4444),
+                      shape: BoxShape.circle,
+                    ),
+                    constraints: const BoxConstraints(minWidth: 16, minHeight: 16),
+                    child: Text(
+                      '${appState.pendingAccessRequests.length}',
+                      style: const TextStyle(color: Colors.white, fontSize: 9, fontWeight: FontWeight.bold),
+                      textAlign: TextAlign.center,
+                    ),
+                  ),
+                ),
+              ],
+            ),
           // Settings Icon Button - ADMIN ONLY
           if (appState.isAdmin)
             IconButton(
@@ -167,9 +200,7 @@ class _HomeScreenState extends State<HomeScreen> {
                                             ? 'පරිපාලක'
                                             : appState.currentUser.accessLevel == 'Manager'
                                                 ? 'කළමනාකරු'
-                                                : appState.currentUser.accessLevel == 'Cashier'
-                                                    ? 'අයකැමි'
-                                                    : 'එකතුකරන්නා')
+                                                : 'එකතුකරන්නා')
                                         : appState.currentUser.accessLevel,
                                     style: GoogleFonts.inter(
                                       fontSize: 9.5,
@@ -356,6 +387,149 @@ class _HomeScreenState extends State<HomeScreen> {
                   ),
                 ],
                 const SizedBox(height: 14),
+
+                // Pending Collector Day-Start Access Requests Card (For Managers / Supervisors / Admins)
+                if ((appState.isManager || appState.isAdmin || appState.isSupervisor) &&
+                    appState.pendingAccessRequests.isNotEmpty) ...[
+                  Container(
+                    margin: const EdgeInsets.only(bottom: 14),
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF0FDF4),
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(color: const Color(0xFF86EFAC), width: 1.2),
+                      boxShadow: [
+                        BoxShadow(
+                          color: const Color(0xFF16A34A).withValues(alpha: 0.08),
+                          blurRadius: 10,
+                          offset: const Offset(0, 3),
+                        ),
+                      ],
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Row(
+                              children: [
+                                Container(
+                                  padding: const EdgeInsets.all(6),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFFDCFCE7),
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                  child: const Icon(Icons.how_to_reg_rounded, color: Color(0xFF15803D), size: 18),
+                                ),
+                                const SizedBox(width: 8),
+                                Text(
+                                  isSi ? 'දින ආරම්භක අවසර ඉල්ලීම්' : 'Day-Start Access Requests',
+                                  style: GoogleFonts.inter(fontSize: 13.5, fontWeight: FontWeight.bold, color: const Color(0xFF14532D)),
+                                ),
+                              ],
+                            ),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFDCFCE7),
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(color: const Color(0xFF86EFAC)),
+                              ),
+                              child: Text(
+                                '${appState.pendingAccessRequests.length} ${isSi ? 'අපේක්ෂිතයි' : 'Pending'}',
+                                style: GoogleFonts.inter(fontSize: 11, fontWeight: FontWeight.bold, color: const Color(0xFF15803D)),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                        ...appState.pendingAccessRequests.map((req) {
+                          return Container(
+                            margin: const EdgeInsets.only(bottom: 8),
+                            padding: const EdgeInsets.all(10),
+                            decoration: BoxDecoration(
+                              color: Colors.white,
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(color: const Color(0xFFE2E8F0)),
+                            ),
+                            child: Row(
+                              children: [
+                                Container(
+                                  width: 34,
+                                  height: 34,
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFFEFF6FF),
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                  child: const Icon(Icons.person, color: Color(0xFF2563EB), size: 18),
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        '${req.collectorName} (${req.collectorId})',
+                                        style: GoogleFonts.inter(fontSize: 12.5, fontWeight: FontWeight.bold, color: AppTheme.textDark),
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                      Text(
+                                        '${DateFormat('hh:mm a').format(req.createdAt)} • ${isSi ? 'අනුමැතිය ඉල්ලා ඇත' : 'Requested Unlock'}',
+                                        style: GoogleFonts.inter(fontSize: 10.5, color: AppTheme.textMuted),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                ElevatedButton.icon(
+                                  icon: const Icon(Icons.check, size: 14),
+                                  label: Text(
+                                    isSi ? 'අවසර දෙන්න' : 'Approve',
+                                    style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold),
+                                  ),
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor: const Color(0xFF16A34A),
+                                    foregroundColor: Colors.white,
+                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                    minimumSize: Size.zero,
+                                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                                    elevation: 0,
+                                  ),
+                                  onPressed: () async {
+                                    final ok = await appState.approveCollectorAccessRequest(req.id);
+                                    if (ok && context.mounted) {
+                                      ScaffoldMessenger.of(context).showSnackBar(
+                                        SnackBar(
+                                          content: Text(
+                                            isSi
+                                                ? '${req.collectorName} හට සාර්ථකව අවසර ලබා දෙන ලදී! App එක Unlock විය.'
+                                                : 'Access approved for ${req.collectorName}! Collector app is unlocked.',
+                                          ),
+                                          backgroundColor: const Color(0xFF16A34A),
+                                          behavior: SnackBarBehavior.floating,
+                                        ),
+                                      );
+                                    }
+                                  },
+                                ),
+                                const SizedBox(width: 4),
+                                IconButton(
+                                  icon: const Icon(Icons.close, size: 16, color: Color(0xFFDC2626)),
+                                  tooltip: isSi ? 'ප්‍රතික්ෂේප කරන්න' : 'Reject',
+                                  padding: EdgeInsets.zero,
+                                  constraints: const BoxConstraints(),
+                                  onPressed: () => appState.rejectCollectorAccessRequest(req.id),
+                                ),
+                              ],
+                            ),
+                          );
+                        }),
+                      ],
+                    ),
+                  ),
+                ],
 
                 // Day-End Lock Warning Banner (Section 3 Requirement - Hidden for Admin)
                 if (!appState.isAdmin && appState.isDayEndFinalized) ...[
@@ -595,8 +769,8 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
                 const SizedBox(height: 10),
 
-                // Option 5: Dashboard (View Visited Locations & Field Monitoring) - ADMIN ONLY
-                if (appState.isAdmin) ...[
+                // Option 5: Dashboard (View Visited Locations & Field Monitoring) - ADMIN & MANAGERS
+                if (appState.isAdmin || appState.isSupervisor || appState.isManager) ...[
                   _buildActionCard(
                     context,
                     title: LocalizationService.tr('dashboard', lang: lang),
@@ -620,7 +794,7 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
         ),
       ),
-      if (!appState.isAdmin && appState.isDayEndFinalized)
+      if (!appState.isAdmin && !appState.isSupervisor && appState.isDayEndFinalized)
         const DayStartFreezeOverlay(),
     ],
   ),
@@ -998,8 +1172,6 @@ class _HomeScreenState extends State<HomeScreen> {
         return const Color(0xFFF3E8FF);
       case 'manager':
         return const Color(0xFFEFF6FF);
-      case 'cashier':
-        return const Color(0xFFFEF3C7);
       case 'collector':
       default:
         return const Color(0xFFECFDF5);
@@ -1012,8 +1184,6 @@ class _HomeScreenState extends State<HomeScreen> {
         return const Color(0xFF7E22CE);
       case 'manager':
         return const Color(0xFF1D4ED8);
-      case 'cashier':
-        return const Color(0xFFB45309);
       case 'collector':
       default:
         return const Color(0xFF047857);
@@ -1026,8 +1196,6 @@ class _HomeScreenState extends State<HomeScreen> {
         return const Color(0xFFE9D5FF);
       case 'manager':
         return const Color(0xFFBFDBFE);
-      case 'cashier':
-        return const Color(0xFFFDE68A);
       case 'collector':
       default:
         return const Color(0xFFA7F3D0);

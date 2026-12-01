@@ -9,6 +9,8 @@ import '../../services/receipt_printer_service.dart';
 import '../../services/localization_service.dart';
 
 import '../../services/bluetooth_printer_service.dart';
+import 'document_scan_screen.dart';
+import 'in_app_document_viewer_screen.dart';
 
 class ReceiptSuccessScreen extends StatefulWidget {
   final Receipt receipt;
@@ -22,12 +24,36 @@ class ReceiptSuccessScreen extends StatefulWidget {
 class _ReceiptSuccessScreenState extends State<ReceiptSuccessScreen> {
   bool _isPrinting = false;
   int _selectedCopyTab = 0; // 0: All, 1: Customer Copy, 2: Accounts Copy
+  UploadedDriveDocResult? _uploadedDoc;
 
   @override
   void initState() {
     super.initState();
     // Proactively connect to saved thermal printer in background
     BluetoothPrinterService.autoConnectToSavedPrinter();
+  }
+
+  Future<void> _openDocumentScanner(String lang) async {
+    final result = await Navigator.push<UploadedDriveDocResult>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => DocumentScanScreen(receipt: widget.receipt),
+      ),
+    );
+    if (result != null && mounted) {
+      setState(() => _uploadedDoc = result);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            lang == 'si'
+                ? 'Google Drive වෙත සාර්ථකව Upload විය: ${result.fileName}'
+                : 'Uploaded to Google Drive: ${result.fileName}',
+          ),
+          backgroundColor: const Color(0xFF16A34A),
+          duration: const Duration(seconds: 4),
+        ),
+      );
+    }
   }
 
   void _printReceipt() async {
@@ -219,6 +245,77 @@ class _ReceiptSuccessScreenState extends State<ReceiptSuccessScreen> {
                               ),
                             ],
                           ),
+                  ),
+                  const SizedBox(height: 10),
+
+                  // Uploaded Status Banner (if scan copy already uploaded)
+                  if (_uploadedDoc != null) ...[
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFECFDF5),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: const Color(0xFF86EFAC)),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.cloud_done_rounded, color: Color(0xFF16A34A), size: 20),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  lang == 'si' ? 'Google Drive වෙත Upload කර ඇත' : 'Uploaded to Google Drive',
+                                  style: GoogleFonts.inter(fontSize: 11.5, fontWeight: FontWeight.bold, color: const Color(0xFF166534)),
+                                ),
+                                Text(
+                                  _uploadedDoc!.fileName,
+                                  style: GoogleFonts.inter(fontSize: 11, color: const Color(0xFF15803D)),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ],
+                            ),
+                          ),
+                          if (_uploadedDoc!.fileId.isNotEmpty)
+                            TextButton(
+                              onPressed: () {
+                                Navigator.push(
+                                  context,
+                                  MaterialPageRoute(
+                                    builder: (_) => InAppDocumentViewerScreen(
+                                      fileId: _uploadedDoc!.fileId,
+                                      fileName: _uploadedDoc!.fileName,
+                                      driveViewUrl: _uploadedDoc!.webViewLink,
+                                    ),
+                                  ),
+                                );
+                              },
+                              child: Text(lang == 'si' ? 'බලන්න' : 'View', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
+                            ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                  ],
+
+                  // Middle Button: Upload Document Scan Copy
+                  ElevatedButton.icon(
+                    onPressed: () => _openDocumentScanner(lang),
+                    icon: const Icon(Icons.document_scanner_rounded, size: 20),
+                    label: Text(
+                      _uploadedDoc != null
+                          ? (lang == 'si' ? 'තව Scan පිටපතක් Upload කරන්න' : 'Upload Another Document Scan Copy')
+                          : (lang == 'si' ? 'ලේඛන Scan පිටපත Upload කරන්න' : 'Upload Document Scan Copy'),
+                      style: GoogleFonts.inter(fontSize: 14, fontWeight: FontWeight.bold),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xFF059669),
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 15),
+                      minimumSize: const Size.fromHeight(50),
+                    ),
                   ),
                   const SizedBox(height: 10),
 

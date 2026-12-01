@@ -55,6 +55,56 @@ class _DayStartFreezeOverlayState extends State<DayStartFreezeOverlay> with Sing
     }
   }
 
+  void _handleRequestManagerAccess(AppState appState, String lang) async {
+    final success = await appState.requestDayStartAccess();
+    if (mounted && success) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            lang == 'si'
+                ? 'කළමනාකරු වෙත අවසර ඉල්ලීම සාර්ථකව යොමු කරන ලදී.'
+                : 'Access request successfully sent to manager.',
+            style: GoogleFonts.inter(fontWeight: FontWeight.w600),
+          ),
+          backgroundColor: const Color(0xFF0284C7),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    }
+  }
+
+  void _handleCheckStatus(AppState appState, String lang) async {
+    final approved = await appState.checkAccessRequestStatus();
+    if (mounted) {
+      if (approved) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              LocalizationService.tr('access_approved_unlocked', lang: lang),
+              style: GoogleFonts.inter(fontWeight: FontWeight.w600),
+            ),
+            backgroundColor: const Color(0xFF16A34A),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      } else if (appState.accessRequestStatus == 'PENDING') {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              lang == 'si'
+                  ? 'තවමත් අනුමැතිය ලැබී නොමැත. කරුණාකර රැඳී සිටින්න.'
+                  : 'Still pending approval. Please wait for manager.',
+              style: GoogleFonts.inter(fontWeight: FontWeight.w600),
+            ),
+            backgroundColor: const Color(0xFFD97706),
+            behavior: SnackBarBehavior.floating,
+            duration: const Duration(seconds: 2),
+          ),
+        );
+      }
+    }
+  }
+
   void _handleStartDay(AppState appState, String lang) async {
     final otp = _otpController.text.trim();
     if (otp.length != 6) {
@@ -393,13 +443,177 @@ class _DayStartFreezeOverlayState extends State<DayStartFreezeOverlay> with Sing
                                               ),
                                               overflow: TextOverflow.ellipsis,
                                             ),
+                                            if (appState.currentUser.managerName != null &&
+                                                appState.currentUser.managerName!.isNotEmpty) ...[
+                                              const SizedBox(height: 3),
+                                              Row(
+                                                children: [
+                                                  const Icon(Icons.supervisor_account, size: 12, color: Color(0xFF38BDF8)),
+                                                  const SizedBox(width: 4),
+                                                  Expanded(
+                                                    child: Text(
+                                                      isSi
+                                                          ? 'සුපර්වයිසර්: ${appState.currentUser.managerName}'
+                                                          : 'Supervisor: ${appState.currentUser.managerName}',
+                                                      style: GoogleFonts.inter(
+                                                        fontSize: 10.5,
+                                                        color: const Color(0xFF38BDF8),
+                                                        fontWeight: FontWeight.w600,
+                                                      ),
+                                                      overflow: TextOverflow.ellipsis,
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ],
                                           ],
                                         ),
                                       ),
                                     ],
                                   ),
                                 ),
-                                const SizedBox(height: 20),
+                                const SizedBox(height: 16),
+
+                                // OPTION 1: REQUEST MANAGER APPROVAL (DIRECT UNLOCK)
+                                if (!appState.isWaitingForManagerApproval) ...[
+                                  Container(
+                                    width: double.infinity,
+                                    decoration: BoxDecoration(
+                                      borderRadius: BorderRadius.circular(14),
+                                      gradient: const LinearGradient(
+                                        colors: [Color(0xFF2563EB), Color(0xFF4F46E5)],
+                                      ),
+                                      boxShadow: const [
+                                        BoxShadow(
+                                          color: Color(0x334F46E5),
+                                          blurRadius: 14,
+                                          offset: Offset(0, 4),
+                                        ),
+                                      ],
+                                    ),
+                                    child: ElevatedButton.icon(
+                                      onPressed: appState.isRequestingManagerApproval
+                                          ? null
+                                          : () => _handleRequestManagerAccess(appState, lang),
+                                      icon: appState.isRequestingManagerApproval
+                                          ? const SizedBox(
+                                              width: 18,
+                                              height: 18,
+                                              child: CircularProgressIndicator(
+                                                strokeWidth: 2,
+                                                valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
+                                              ),
+                                            )
+                                          : const Icon(Icons.how_to_reg_rounded, size: 20, color: Colors.white),
+                                      label: Text(
+                                        appState.isRequestingManagerApproval
+                                            ? (isSi ? 'ඉල්ලුම් කරමින්...' : 'Sending Request...')
+                                            : LocalizationService.tr('req_manager_approval', lang: lang),
+                                        style: GoogleFonts.inter(
+                                          fontSize: 13.5,
+                                          fontWeight: FontWeight.bold,
+                                          color: Colors.white,
+                                        ),
+                                      ),
+                                      style: ElevatedButton.styleFrom(
+                                        backgroundColor: Colors.transparent,
+                                        shadowColor: Colors.transparent,
+                                        padding: const EdgeInsets.symmetric(vertical: 14),
+                                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                                      ),
+                                    ),
+                                  ),
+                                ] else ...[
+                                  // Live Waiting For Manager Approval Card
+                                  Container(
+                                    padding: const EdgeInsets.all(14),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0x1AD97706),
+                                      borderRadius: BorderRadius.circular(14),
+                                      border: Border.all(color: const Color(0x66F59E0B), width: 1.2),
+                                    ),
+                                    child: Column(
+                                      children: [
+                                        Row(
+                                          children: [
+                                            const SizedBox(
+                                              width: 18,
+                                              height: 18,
+                                              child: CircularProgressIndicator(
+                                                strokeWidth: 2,
+                                                valueColor: AlwaysStoppedAnimation<Color>(Color(0xFFFBBF24)),
+                                              ),
+                                            ),
+                                            const SizedBox(width: 10),
+                                            Expanded(
+                                              child: Column(
+                                                crossAxisAlignment: CrossAxisAlignment.start,
+                                                children: [
+                                                  Text(
+                                                    LocalizationService.tr('waiting_manager_approval', lang: lang),
+                                                    style: GoogleFonts.inter(
+                                                      fontSize: 12,
+                                                      fontWeight: FontWeight.bold,
+                                                      color: const Color(0xFFFDE68A),
+                                                    ),
+                                                  ),
+                                                  Text(
+                                                    '${LocalizationService.tr('request_sent_to', lang: lang)}: ${appState.accessRequestManagerName ?? (appState.currentUser.managerName ?? 'Management')}',
+                                                    style: GoogleFonts.inter(
+                                                      fontSize: 10.5,
+                                                      color: const Color(0xFFFBBF24),
+                                                    ),
+                                                    overflow: TextOverflow.ellipsis,
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                        const SizedBox(height: 10),
+                                        SizedBox(
+                                          width: double.infinity,
+                                          child: OutlinedButton.icon(
+                                            icon: const Icon(Icons.refresh, size: 14, color: Color(0xFFFDE68A)),
+                                            label: Text(
+                                              LocalizationService.tr('check_status', lang: lang),
+                                              style: GoogleFonts.inter(fontSize: 11, fontWeight: FontWeight.bold, color: const Color(0xFFFDE68A)),
+                                            ),
+                                            style: OutlinedButton.styleFrom(
+                                              side: const BorderSide(color: Color(0x66F59E0B)),
+                                              padding: const EdgeInsets.symmetric(vertical: 8),
+                                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                                            ),
+                                            onPressed: () => _handleCheckStatus(appState, lang),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+
+                                const SizedBox(height: 16),
+
+                                // OR DIVIDER
+                                Row(
+                                  children: [
+                                    const Expanded(child: Divider(color: Color(0x3364748B))),
+                                    Padding(
+                                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                                      child: Text(
+                                        LocalizationService.tr('or_use_otp', lang: lang),
+                                        style: GoogleFonts.inter(
+                                          fontSize: 10,
+                                          fontWeight: FontWeight.bold,
+                                          color: const Color(0xFF64748B),
+                                          letterSpacing: 0.5,
+                                        ),
+                                      ),
+                                    ),
+                                    const Expanded(child: Divider(color: Color(0x3364748B))),
+                                  ],
+                                ),
+                                const SizedBox(height: 14),
 
                                 // Request OTP from Management Button
                                 OutlinedButton.icon(

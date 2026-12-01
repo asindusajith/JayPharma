@@ -11,6 +11,7 @@ class BluetoothPrinterService {
 
   static BluetoothPrinterDevice? _connectedDevice;
   static BluetoothPrinterDevice? get connectedDevice => _connectedDevice;
+  static String? lastPrintError;
 
   static Future<bool> isPermissionGranted() async => true;
   static Future<bool> requestPermission() async => true;

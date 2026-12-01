@@ -28,8 +28,41 @@ void main() async {
   );
 }
 
-class JayPharmaApp extends StatelessWidget {
+class JayPharmaApp extends StatefulWidget {
   const JayPharmaApp({super.key});
+
+  @override
+  State<JayPharmaApp> createState() => _JayPharmaAppState();
+}
+
+class _JayPharmaAppState extends State<JayPharmaApp> with WidgetsBindingObserver {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    HardwareKeyboard.instance.addHandler(_handleKeyEvent);
+  }
+
+  @override
+  void dispose() {
+    HardwareKeyboard.instance.removeHandler(_handleKeyEvent);
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  bool _handleKeyEvent(KeyEvent event) {
+    if (mounted) {
+      context.read<AppState>().userInteracted();
+    }
+    return false;
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && mounted) {
+      context.read<AppState>().checkInactivityTimeout();
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -38,7 +71,10 @@ class JayPharmaApp extends StatelessWidget {
         return Listener(
           behavior: HitTestBehavior.translucent,
           onPointerDown: (_) => appState.userInteracted(),
+          onPointerMove: (_) => appState.userInteracted(),
+          onPointerSignal: (_) => appState.userInteracted(),
           child: MaterialApp(
+            navigatorKey: appState.navigatorKey,
             title: 'Jay Pharma',
             debugShowCheckedModeBanner: false,
             theme: AppTheme.lightTheme(),

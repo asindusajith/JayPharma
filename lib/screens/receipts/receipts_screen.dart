@@ -1,5 +1,7 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:http/http.dart' as http;
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 import '../../providers/app_state.dart';
@@ -10,6 +12,8 @@ import '../../widgets/receipt_location_map_view.dart';
 import '../../services/otp_service.dart';
 import '../../services/receipt_printer_service.dart';
 import '../../services/localization_service.dart';
+import '../payment/document_scan_screen.dart';
+import '../payment/in_app_document_viewer_screen.dart';
 
 class ReceiptsScreen extends StatefulWidget {
   const ReceiptsScreen({super.key});
@@ -579,126 +583,19 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
     );
   }
 
-  // View Receipt Full Modal with Controlled Reprint Action
+  // View Receipt Full Modal with Document Uploader/Viewer & Controlled Reprint Action
   void _showReceiptDetailsModal(BuildContext context, Receipt r, AppState appState, String lang) {
-    int selectedCopyTab = 0;
-    final isSi = lang == 'si';
-
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (ctx) => StatefulBuilder(
-        builder: (modalCtx, setModalState) => DraggableScrollableSheet(
-          initialChildSize: 0.9,
-          maxChildSize: 0.95,
-          minChildSize: 0.5,
-          builder: (_, scrollController) => Container(
-            decoration: const BoxDecoration(
-              color: Color(0xFFF1F5F9),
-              borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-            ),
-            child: Column(
-              children: [
-                // Modal Handle
-                Container(
-                  width: 40,
-                  height: 4,
-                  margin: const EdgeInsets.symmetric(vertical: 12),
-                  decoration: BoxDecoration(color: const Color(0xFFCBD5E1), borderRadius: BorderRadius.circular(2)),
-                ),
-                Expanded(
-                  child: SingleChildScrollView(
-                    controller: scrollController,
-                    padding: const EdgeInsets.all(16),
-                    child: Center(
-                      child: Column(
-                        children: [
-                          ThermalReceiptView(
-                            receipt: r,
-                            selectedTab: selectedCopyTab,
-                            onTabChanged: (tab) => setModalState(() => selectedCopyTab = tab),
-                          ),
-                          const SizedBox(height: 20),
-
-                          // Section 2.2 Page 5 & Section 6: Controlled Reprint with OTP
-                          Container(
-                            padding: const EdgeInsets.all(14),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFFFEF3C7),
-                              borderRadius: BorderRadius.circular(12),
-                              border: Border.all(color: const Color(0xFFFDE68A)),
-                            ),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Row(
-                                  children: [
-                                    const Icon(Icons.security, color: Color(0xFFD97706), size: 18),
-                                    const SizedBox(width: 8),
-                                    Text(
-                                      LocalizationService.tr('otp_required', lang: lang),
-                                      style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.bold, color: const Color(0xFF92400E)),
-                                    ),
-                                  ],
-                                ),
-                                const SizedBox(height: 4),
-                                Text(
-                                  LocalizationService.tr('otp_sub', lang: lang),
-                                  style: GoogleFonts.inter(fontSize: 11, color: const Color(0xFF78350F)),
-                                ),
-                              ],
-                            ),
-                          ),
-                          const SizedBox(height: 14),
-
-                          // Reprint with OTP button
-                          ElevatedButton.icon(
-                            icon: const Icon(Icons.vpn_key, size: 18),
-                            label: Text(
-                              selectedCopyTab == 1
-                                  ? (isSi ? 'Customer Copy පමණක් නැවත මුද්‍රණය' : 'Reprint Customer Copy Only')
-                                  : selectedCopyTab == 2
-                                      ? (isSi ? 'Accounts Copy පමණක් නැවත මුද්‍රණය' : 'Reprint Accounts Copy Only')
-                                      : (isSi ? 'පිටපත් 2ම නැවත මුද්‍රණය කරන්න (All)' : 'Reprint Receipt (Both Copies)'),
-                            ),
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: AppTheme.primaryNavy,
-                              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
-                              minimumSize: const Size.fromHeight(48),
-                            ),
-                            onPressed: () {
-                              ReceiptCopyMode copyMode;
-                              switch (selectedCopyTab) {
-                                case 1:
-                                  copyMode = ReceiptCopyMode.customerOnly;
-                                  break;
-                                case 2:
-                                  copyMode = ReceiptCopyMode.accountsOnly;
-                                  break;
-                                case 0:
-                                default:
-                                  copyMode = ReceiptCopyMode.all;
-                                  break;
-                              }
-                              _promptOtpForReprint(context, r, appState, lang, copyMode: copyMode);
-                            },
-                          ),
-                          const SizedBox(height: 10),
-
-                          TextButton(
-                            onPressed: () => Navigator.pop(ctx),
-                            child: Text(LocalizationService.tr('cancel', lang: lang)),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
+      builder: (ctx) => _ReceiptDetailsSheet(
+        receipt: r,
+        appState: appState,
+        lang: lang,
+        onReprint: (copyMode) {
+          _promptOtpForReprint(context, r, appState, lang, copyMode: copyMode);
+        },
       ),
     );
   }
@@ -707,17 +604,21 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
   void _promptOtpForReprint(BuildContext context, Receipt r, AppState appState, String lang, {ReceiptCopyMode copyMode = ReceiptCopyMode.all}) {
     final isSi = lang == 'si';
 
-    // Generate new OTP for this session
-    final otpData = OtpService.generateReprintOtp(
+    // Dispatch OTP to Management Team on backend (fallback to local OtpService if offline)
+    appState.requestReprintOtp(
+      receiptNo: r.manualReceiptNo,
+      customerName: r.customerName,
+    );
+    OtpService.generateReprintOtp(
       receiptNo: r.manualReceiptNo,
       collectorId: appState.collectorId,
     );
-    final demoOtp = otpData['otp'] as String;
 
     final otpController = TextEditingController();
     final reasonController = TextEditingController(
       text: isSi ? 'මුද්‍රණ යන්ත්‍ර දෝෂය හෝ හානි වූ මුල් පිටපත' : 'Printer paper jam or damaged original',
     );
+    bool isVerifying = false;
 
     showDialog(
       context: context,
@@ -728,9 +629,11 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
             children: [
               const Icon(Icons.verified_user, color: AppTheme.primaryBlue),
               const SizedBox(width: 8),
-              Text(
-                LocalizationService.tr('otp_required', lang: lang),
-                style: GoogleFonts.outfit(fontWeight: FontWeight.bold, fontSize: 18),
+              Expanded(
+                child: Text(
+                  LocalizationService.tr('otp_required', lang: lang),
+                  style: GoogleFonts.outfit(fontWeight: FontWeight.bold, fontSize: 18),
+                ),
               ),
             ],
           ),
@@ -747,37 +650,42 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
                 ),
                 const SizedBox(height: 12),
 
-                // Demo Helper Banner showing generated OTP
+                // Official Notice Banner (OTP is NOT shown inside the app)
                 Container(
-                  padding: const EdgeInsets.all(10),
+                  padding: const EdgeInsets.all(12),
                   decoration: BoxDecoration(
                     color: const Color(0xFFEFF6FF),
-                    borderRadius: BorderRadius.circular(8),
+                    borderRadius: BorderRadius.circular(10),
                     border: Border.all(color: const Color(0xFFBFDBFE)),
                   ),
-                  child: Column(
+                  child: Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        isSi ? 'කළමනාකරු OTP අංකය:' : 'Manager OTP Dispatched:',
-                        style: GoogleFonts.inter(fontSize: 10, color: AppTheme.textMuted),
-                      ),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Text(demoOtp, style: GoogleFonts.outfit(fontSize: 18, fontWeight: FontWeight.bold, color: AppTheme.primaryBlue)),
-                          TextButton(
-                            onPressed: () => otpController.text = demoOtp,
-                            child: Text(
-                              isSi ? 'ස්වයංක්‍රීයව ඇතුළත් කරන්න' : 'Auto-Fill OTP',
-                              style: const TextStyle(fontSize: 11),
+                      const Icon(Icons.send_rounded, size: 18, color: Color(0xFF2563EB)),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              isSi
+                                  ? 'OTP අංකය Management Team වෙත යොමු කරන ලදී.'
+                                  : 'OTP has been sent to the Management Team.',
+                              style: GoogleFonts.inter(
+                                fontSize: 12,
+                                fontWeight: FontWeight.bold,
+                                color: const Color(0xFF1E3A8A),
+                              ),
                             ),
-                          ),
-                        ],
-                      ),
-                      Text(
-                        isSi ? 'විනාඩි 5ක් වලංගු වේ. (හෝ මාස්ටර් යතුර: 998877)' : 'Valid for 5 minutes. (Or master offline key: 998877)',
-                        style: GoogleFonts.inter(fontSize: 9.5, color: const Color(0xFF475569)),
+                            const SizedBox(height: 3),
+                            Text(
+                              isSi
+                                  ? 'මුද්‍රණය සඳහා Management Team එකෙන් ලැබෙන ඉලක්කම් 6 ක OTP අංකය පහතින් ඇතුළත් කරන්න.'
+                                  : 'Please obtain the 6-digit authorization OTP from Management and enter it below.',
+                              style: GoogleFonts.inter(fontSize: 11, color: const Color(0xFF3B82F6), height: 1.3),
+                            ),
+                          ],
+                        ),
                       ),
                     ],
                   ),
@@ -809,33 +717,57 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
           ),
           actions: [
             TextButton(
-              onPressed: () => Navigator.pop(dlgContext),
+              onPressed: isVerifying ? null : () => Navigator.pop(dlgContext),
               child: Text(LocalizationService.tr('cancel', lang: lang)),
             ),
             ElevatedButton(
-              onPressed: () async {
-                final entered = otpController.text.trim();
-                final reason = reasonController.text.trim();
+              onPressed: isVerifying
+                  ? null
+                  : () async {
+                      final entered = otpController.text.trim();
+                      final reason = reasonController.text.trim();
+                      if (entered.length != 6) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(isSi ? 'කරුණාකර ඉලක්කම් 6ක OTP අංකය ඇතුළත් කරන්න.' : 'Please enter the 6-digit OTP code.'),
+                            backgroundColor: AppTheme.dangerRed,
+                          ),
+                        );
+                        return;
+                      }
 
-                final isValid = OtpService.verifyOtp(entered);
-                if (!isValid) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text(isSi ? 'වැරදි හෝ කල් ඉකුත් වූ OTP අංකයකි.' : 'Invalid or expired OTP. Access denied.'),
-                      backgroundColor: AppTheme.dangerRed,
-                    ),
-                  );
-                  return;
-                }
+                      setDlgState(() => isVerifying = true);
+                      bool isValid = false;
+                      try {
+                        final res = await appState.verifyStatementOtp(entered);
+                        if (res['success'] == true) {
+                          isValid = true;
+                        }
+                      } catch (_) {}
+                      if (!isValid) {
+                        isValid = OtpService.verifyOtp(entered);
+                      }
 
-                Navigator.pop(dlgContext); // close OTP dialog
+                      if (!dlgContext.mounted) return;
+                      if (!isValid) {
+                        setDlgState(() => isVerifying = false);
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(isSi ? 'වැරදි හෝ කල් ඉකුත් වූ OTP අංකයකි.' : 'Invalid or expired OTP. Access denied.'),
+                            backgroundColor: AppTheme.dangerRed,
+                          ),
+                        );
+                        return;
+                      }
 
-                // Execute reprint with audit
-                appState.reprintReceiptWithOtp(
-                  receiptNo: r.manualReceiptNo,
-                  enteredOtp: entered,
-                  reason: reason.isNotEmpty ? reason : 'Authorized reprint',
-                );
+                      Navigator.pop(dlgContext); // close OTP dialog
+
+                      // Execute reprint with audit
+                      appState.reprintReceiptWithOtp(
+                        receiptNo: r.manualReceiptNo,
+                        enteredOtp: entered,
+                        reason: reason.isNotEmpty ? reason : 'Authorized reprint',
+                      );
 
                 // Trigger print with duplicate watermark and selected copy mode
                 final printed = await ReceiptPrinterService.printReceiptDirect(r, isReprint: true, copyMode: copyMode);
@@ -858,6 +790,385 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
                 }
               },
               child: Text(LocalizationService.tr('verify_and_print', lang: lang)),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ReceiptDocumentRecord {
+  final int id;
+  final String fileName;
+  final String driveFileId;
+  final String driveViewUrl;
+  final DateTime uploadedAt;
+
+  const _ReceiptDocumentRecord({
+    required this.id,
+    required this.fileName,
+    required this.driveFileId,
+    required this.driveViewUrl,
+    required this.uploadedAt,
+  });
+
+  factory _ReceiptDocumentRecord.fromJson(Map<String, dynamic> json) {
+    final fileId = json['driveFileId']?.toString() ?? '';
+    final rawUrl = json['driveViewUrl']?.toString() ?? '';
+    return _ReceiptDocumentRecord(
+      id: json['id'] is int ? json['id'] : int.tryParse(json['id']?.toString() ?? '0') ?? 0,
+      fileName: json['fileName']?.toString() ?? 'Document.pdf',
+      driveFileId: fileId,
+      driveViewUrl: rawUrl.isNotEmpty
+          ? rawUrl
+          : (fileId.isNotEmpty ? 'https://drive.google.com/file/d/$fileId/view' : ''),
+      uploadedAt: json['uploadedAt'] != null
+          ? DateTime.tryParse(json['uploadedAt'].toString()) ?? DateTime.now()
+          : DateTime.now(),
+    );
+  }
+}
+
+class _ReceiptDetailsSheet extends StatefulWidget {
+  final Receipt receipt;
+  final AppState appState;
+  final String lang;
+  final ValueChanged<ReceiptCopyMode> onReprint;
+
+  const _ReceiptDetailsSheet({
+    required this.receipt,
+    required this.appState,
+    required this.lang,
+    required this.onReprint,
+  });
+
+  @override
+  State<_ReceiptDetailsSheet> createState() => _ReceiptDetailsSheetState();
+}
+
+class _ReceiptDetailsSheetState extends State<_ReceiptDetailsSheet> {
+  int _selectedCopyTab = 0;
+  bool _isLoadingDocs = true;
+  List<_ReceiptDocumentRecord> _docs = [];
+
+  @override
+  void initState() {
+    super.initState();
+    _fetchDocuments();
+  }
+
+  Future<void> _fetchDocuments() async {
+    setState(() => _isLoadingDocs = true);
+    try {
+      final url = '${widget.appState.apiBaseUrl}/documents/receipt/${Uri.encodeComponent(widget.receipt.manualReceiptNo)}';
+      final res = await http.get(Uri.parse(url)).timeout(const Duration(seconds: 6));
+      if (res.statusCode == 200 && mounted) {
+        final List<dynamic> list = jsonDecode(res.body);
+        setState(() {
+          _docs = list.map((e) => _ReceiptDocumentRecord.fromJson(e)).toList();
+          _isLoadingDocs = false;
+        });
+        return;
+      }
+    } catch (_) {}
+    if (mounted) setState(() => _isLoadingDocs = false);
+  }
+
+  Future<void> _openScanner() async {
+    final result = await Navigator.push<UploadedDriveDocResult>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => DocumentScanScreen(receipt: widget.receipt),
+      ),
+    );
+    if (result != null && mounted) {
+      await _fetchDocuments();
+      if (mounted) {
+        final isSi = widget.lang == 'si';
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              isSi
+                  ? 'Google Drive වෙත සාර්ථකව Upload විය: ${result.fileName}'
+                  : 'Uploaded to Google Drive: ${result.fileName}',
+            ),
+            backgroundColor: const Color(0xFF16A34A),
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _viewDocument(_ReceiptDocumentRecord doc) async {
+    if (doc.driveFileId.isEmpty) return;
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => InAppDocumentViewerScreen(
+          fileId: doc.driveFileId,
+          fileName: doc.fileName,
+          driveViewUrl: doc.driveViewUrl,
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isSi = widget.lang == 'si';
+    final r = widget.receipt;
+
+    return DraggableScrollableSheet(
+      initialChildSize: 0.9,
+      maxChildSize: 0.95,
+      minChildSize: 0.5,
+      builder: (_, scrollController) => Container(
+        decoration: const BoxDecoration(
+          color: Color(0xFFF1F5F9),
+          borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+        ),
+        child: Column(
+          children: [
+            // Modal Handle
+            Container(
+              width: 40,
+              height: 4,
+              margin: const EdgeInsets.symmetric(vertical: 12),
+              decoration: BoxDecoration(color: const Color(0xFFCBD5E1), borderRadius: BorderRadius.circular(2)),
+            ),
+            Expanded(
+              child: SingleChildScrollView(
+                controller: scrollController,
+                padding: const EdgeInsets.all(16),
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 500),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        ThermalReceiptView(
+                          receipt: r,
+                          selectedTab: _selectedCopyTab,
+                          onTabChanged: (tab) => setState(() => _selectedCopyTab = tab),
+                        ),
+                        const SizedBox(height: 16),
+
+                        // Scanned Document Copies (Google Drive) Card
+                        Container(
+                          padding: const EdgeInsets.all(14),
+                          decoration: BoxDecoration(
+                            color: Colors.white,
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(
+                              color: _docs.isNotEmpty ? const Color(0xFF86EFAC) : const Color(0xFFE2E8F0),
+                            ),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Row(
+                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                children: [
+                                  Row(
+                                    children: [
+                                      Icon(
+                                        _docs.isNotEmpty ? Icons.cloud_done_rounded : Icons.document_scanner_outlined,
+                                        color: _docs.isNotEmpty ? const Color(0xFF059669) : AppTheme.primaryBlue,
+                                        size: 20,
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Text(
+                                        isSi ? 'Scan කළ ලේඛන (Google Drive)' : 'Scanned Document Copies',
+                                        style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.bold, color: AppTheme.textDark),
+                                      ),
+                                    ],
+                                  ),
+                                  if (_docs.isNotEmpty)
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                                      decoration: BoxDecoration(
+                                        color: const Color(0xFFDCFCE7),
+                                        borderRadius: BorderRadius.circular(10),
+                                      ),
+                                      child: Text(
+                                        '${_docs.length} ${isSi ? 'ක් ඇත' : 'Uploaded'}',
+                                        style: GoogleFonts.inter(fontSize: 10.5, fontWeight: FontWeight.bold, color: const Color(0xFF15803D)),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                              const SizedBox(height: 10),
+
+                              if (_isLoadingDocs)
+                                const Padding(
+                                  padding: EdgeInsets.symmetric(vertical: 10),
+                                  child: Center(
+                                    child: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2)),
+                                  ),
+                                )
+                              else if (_docs.isEmpty)
+                                Container(
+                                  padding: const EdgeInsets.all(10),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFFF8FAFC),
+                                    borderRadius: BorderRadius.circular(10),
+                                    border: Border.all(color: const Color(0xFFE2E8F0)),
+                                  ),
+                                  child: Text(
+                                    isSi
+                                        ? 'මෙම රිසිට්පත සඳහා තවම Scan පිටපතක් Upload කර නැත.'
+                                        : 'No scanned document uploaded yet for this receipt.',
+                                    style: GoogleFonts.inter(fontSize: 11.5, color: AppTheme.textMuted),
+                                  ),
+                                )
+                              else
+                                ..._docs.map((doc) {
+                                  return Container(
+                                    margin: const EdgeInsets.only(bottom: 8),
+                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xFFF0FDF4),
+                                      borderRadius: BorderRadius.circular(10),
+                                      border: Border.all(color: const Color(0xFFBBF7D0)),
+                                    ),
+                                    child: Row(
+                                      children: [
+                                        const Icon(Icons.picture_as_pdf_rounded, color: Color(0xFFDC2626), size: 22),
+                                        const SizedBox(width: 8),
+                                        Expanded(
+                                          child: Column(
+                                            crossAxisAlignment: CrossAxisAlignment.start,
+                                            children: [
+                                              Text(
+                                                doc.fileName,
+                                                style: GoogleFonts.inter(fontSize: 11.5, fontWeight: FontWeight.bold, color: AppTheme.textDark),
+                                                overflow: TextOverflow.ellipsis,
+                                              ),
+                                              Text(
+                                                DateFormat('yyyy-MM-dd • hh:mm a').format(doc.uploadedAt.toLocal()),
+                                                style: GoogleFonts.inter(fontSize: 10, color: AppTheme.textMuted),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                        const SizedBox(width: 8),
+                                        OutlinedButton.icon(
+                                          icon: const Icon(Icons.visibility_rounded, size: 15),
+                                          label: Text(
+                                            isSi ? 'බලන්න' : 'View',
+                                            style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold),
+                                          ),
+                                          style: OutlinedButton.styleFrom(
+                                            foregroundColor: const Color(0xFF059669),
+                                            side: const BorderSide(color: Color(0xFF86EFAC)),
+                                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                            minimumSize: Size.zero,
+                                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                          ),
+                                          onPressed: () => _viewDocument(doc),
+                                        ),
+                                      ],
+                                    ),
+                                  );
+                                }),
+
+                              const SizedBox(height: 10),
+                              ElevatedButton.icon(
+                                icon: const Icon(Icons.document_scanner_rounded, size: 18),
+                                label: Text(
+                                  _docs.isNotEmpty
+                                      ? (isSi ? 'තව Scan පිටපතක් Upload කරන්න' : 'Upload Another Document Scan Copy')
+                                      : (isSi ? 'ලේඛන Scan පිටපත Upload කරන්න' : 'Upload Document Scan Copy'),
+                                  style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.bold),
+                                ),
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: const Color(0xFF059669),
+                                  foregroundColor: Colors.white,
+                                  padding: const EdgeInsets.symmetric(vertical: 12),
+                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                                ),
+                                onPressed: _openScanner,
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+
+                        // Section 2.2 Page 5 & Section 6: Controlled Reprint with OTP
+                        Container(
+                          padding: const EdgeInsets.all(14),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFFEF3C7),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: const Color(0xFFFDE68A)),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  const Icon(Icons.security, color: Color(0xFFD97706), size: 18),
+                                  const SizedBox(width: 8),
+                                  Text(
+                                    LocalizationService.tr('otp_required', lang: widget.lang),
+                                    style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.bold, color: const Color(0xFF92400E)),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                LocalizationService.tr('otp_sub', lang: widget.lang),
+                                style: GoogleFonts.inter(fontSize: 11, color: const Color(0xFF78350F)),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+
+                        // Reprint with OTP button
+                        ElevatedButton.icon(
+                          icon: const Icon(Icons.vpn_key, size: 18),
+                          label: Text(
+                            _selectedCopyTab == 1
+                                ? (isSi ? 'Customer Copy පමණක් නැවත මුද්‍රණය' : 'Reprint Customer Copy Only')
+                                : _selectedCopyTab == 2
+                                    ? (isSi ? 'Accounts Copy පමණක් නැවත මුද්‍රණය' : 'Reprint Accounts Copy Only')
+                                    : (isSi ? 'පිටපත් 2ම නැවත මුද්‍රණය කරන්න (All)' : 'Reprint Receipt (Both Copies)'),
+                          ),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: AppTheme.primaryNavy,
+                            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
+                            minimumSize: const Size.fromHeight(48),
+                          ),
+                          onPressed: () {
+                            ReceiptCopyMode copyMode;
+                            switch (_selectedCopyTab) {
+                              case 1:
+                                copyMode = ReceiptCopyMode.customerOnly;
+                                break;
+                              case 2:
+                                copyMode = ReceiptCopyMode.accountsOnly;
+                                break;
+                              case 0:
+                              default:
+                                copyMode = ReceiptCopyMode.all;
+                                break;
+                            }
+                            widget.onReprint(copyMode);
+                          },
+                        ),
+                        const SizedBox(height: 10),
+
+                        TextButton(
+                          onPressed: () => Navigator.pop(context),
+                          child: Text(LocalizationService.tr('cancel', lang: widget.lang)),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
             ),
           ],
         ),

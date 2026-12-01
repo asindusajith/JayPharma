@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
 import 'package:intl/intl.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:http/http.dart' as http;
@@ -15,6 +16,7 @@ import '../services/sms_service.dart';
 import '../services/bluetooth_printer_service.dart';
 
 import '../models/app_user.dart';
+import '../models/collector_access_request.dart';
 
 class AppState extends ChangeNotifier {
   // Realtime Backend API
@@ -36,11 +38,14 @@ class AppState extends ChangeNotifier {
       if (host.isNotEmpty && (port == 83 || host == '220.247.236.89')) {
         return 'http://$host:83/jaypharma-api/api';
       }
-      if (host.isNotEmpty && host != 'localhost' && host != '127.0.0.1') {
-        return 'http://$host:5100/api';
+      if (host == 'localhost' || host == '127.0.0.1') {
+        return 'http://localhost:83/jaypharma-api/api';
+      }
+      if (host.isNotEmpty) {
+        return 'http://$host:83/jaypharma-api/api';
       }
     } catch (_) {}
-    return 'http://localhost:5100/api';
+    return 'http://localhost:83/jaypharma-api/api';
   }
 
   Future<void> _autoDetectApiUrl() async {
@@ -48,20 +53,18 @@ class AppState extends ChangeNotifier {
       final candidates = <String>[];
       if (!kIsWeb) {
         candidates.add('http://220.247.236.89:83/jaypharma-api/api');
-        candidates.add('http://220.247.236.89:5100/api');
-        candidates.add('http://10.0.2.2:5100/api');
+        candidates.add('http://localhost:83/jaypharma-api/api');
       } else {
         final host = Uri.base.host;
         final port = Uri.base.port;
         if (host.contains('vercel.app')) {
           candidates.add(Uri.base.resolve('/api').toString());
         }
+        candidates.add('http://localhost:83/jaypharma-api/api');
+        candidates.add('http://220.247.236.89:83/jaypharma-api/api');
         if (host.isNotEmpty && (port == 83 || host == '220.247.236.89')) {
           candidates.add('http://$host:83/jaypharma-api/api');
-          candidates.add('http://$host:5100/api');
         }
-        candidates.add('http://localhost:5100/api');
-        candidates.add('http://127.0.0.1:5100/api');
       }
 
       for (final candidate in candidates) {
@@ -99,6 +102,7 @@ class AppState extends ChangeNotifier {
   String get userAccessLevel => currentUser.accessLevel;
   String get userAssignedLocations => currentUser.assignedLocations;
   bool get isAdmin => currentUser.isAdmin;
+  bool get isSupervisor => currentUser.isSupervisor;
   bool get isManager => currentUser.isManager;
 
   /// Prefix used for Manual Receipt Numbers based on User's Code / Collector ID (e.g. XXX-026470)
@@ -116,11 +120,13 @@ class AppState extends ChangeNotifier {
     return code.toUpperCase();
   }
 
+  final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
   final String deviceId = 'TAB-COL-042 (Samsung Tab Active 3)';
   bool isDeviceAuthorized = true;
   bool isLoggedIn = false;
+  bool wasLoggedOutDueToInactivity = false;
   DateTime lastActivityTime = DateTime.now();
-  int sessionTimeoutMinutes = 60;
+  int sessionTimeoutMinutes = 10;
   Timer? _inactivityTimer;
 
   // Users Directory (Admin/Manager accessible)
@@ -147,6 +153,19 @@ class AppState extends ChangeNotifier {
   bool isVerifyingDayStartOtp = false;
   bool dayStartOtpDispatched = false;
   String? dayStartError;
+
+  // Collector Day-Start Manager Access Request State
+  bool isRequestingManagerApproval = false;
+  bool isWaitingForManagerApproval = false;
+  String? accessRequestStatus; // 'PENDING', 'APPROVED', 'REJECTED'
+  String? accessRequestManagerName;
+  DateTime? accessRequestSentAt;
+  Timer? _accessStatusPollingTimer;
+
+  // Manager / Supervisor Pending Access Requests List
+  List<CollectorAccessRequest> pendingAccessRequests = [];
+  bool isLoadingAccessRequests = false;
+  Timer? _managerAccessPollingTimer;
 
   // Master Data
   final List<Customer> _customers = [];
@@ -190,7 +209,6 @@ class AppState extends ChangeNotifier {
 
   AppState() {
     _initSampleData();
-    _startInactivityTimer();
     _autoDetectApiUrl();
     _initGpsMonitoring();
     _initBluetoothPrinter();
@@ -264,9 +282,21 @@ class AppState extends ChangeNotifier {
     await requestAndConnectGps();
   }
 
+  bool _isDisposed = false;
+
+  @override
+  void notifyListeners() {
+    if (!_isDisposed) {
+      super.notifyListeners();
+    }
+  }
+
   @override
   void dispose() {
+    _isDisposed = true;
     _inactivityTimer?.cancel();
+    _accessStatusPollingTimer?.cancel();
+    _managerAccessPollingTimer?.cancel();
     _gpsServiceSubscription?.cancel();
     _gpsCheckTimer?.cancel();
     super.dispose();
@@ -305,22 +335,50 @@ class AppState extends ChangeNotifier {
   }
   List<AuditLog> get auditLogs => List.unmodifiable(_auditLogs);
 
-  // Inactivity session timer (Section 4)
+  // Inactivity session timer (Auto sign-out after 10 minutes of inactivity)
   void _startInactivityTimer() {
     _inactivityTimer?.cancel();
-    _inactivityTimer = Timer.periodic(const Duration(minutes: 1), (timer) {
-      if (DateTime.now().difference(lastActivityTime).inMinutes >= sessionTimeoutMinutes) {
-        logoutDueToInactivity();
-      }
+    _inactivityTimer = Timer.periodic(const Duration(seconds: 10), (timer) {
+      checkInactivityTimeout();
     });
   }
 
+  /// Checks whether the idle duration has reached [sessionTimeoutMinutes] and signs out if so.
+  void checkInactivityTimeout() {
+    if (!isLoggedIn) {
+      _inactivityTimer?.cancel();
+      return;
+    }
+    if (DateTime.now().difference(lastActivityTime) >= Duration(minutes: sessionTimeoutMinutes)) {
+      logoutDueToInactivity();
+    }
+  }
+
   void userInteracted() {
+    if (!isLoggedIn) return;
+    if (DateTime.now().difference(lastActivityTime) >= Duration(minutes: sessionTimeoutMinutes)) {
+      logoutDueToInactivity();
+      return;
+    }
     lastActivityTime = DateTime.now();
   }
 
-  void logoutDueToInactivity() {
+  void clearInactivityNotice() {
+    if (wasLoggedOutDueToInactivity) {
+      wasLoggedOutDueToInactivity = false;
+      notifyListeners();
+    }
+  }
+
+  void _performLogout({bool dueToInactivity = false}) {
+    stopAccessStatusPolling();
+    stopManagerAccessPolling();
+    _inactivityTimer?.cancel();
     isLoggedIn = false;
+    wasLoggedOutDueToInactivity = dueToInactivity;
+    isWaitingForManagerApproval = false;
+    dayStartOtpDispatched = false;
+    dayStartError = null;
     currentUser = const AppUser(
       collectorId: '',
       username: '',
@@ -330,27 +388,24 @@ class AppState extends ChangeNotifier {
       accessLevel: '',
       assignedLocations: '',
     );
+    navigatorKey.currentState?.popUntil((route) => route.isFirst);
     notifyListeners();
   }
 
+  void logoutDueToInactivity() {
+    if (!isLoggedIn) {
+      _inactivityTimer?.cancel();
+      return;
+    }
+    _performLogout(dueToInactivity: true);
+  }
+
   void logout() {
-    isLoggedIn = false;
-    currentUser = const AppUser(
-      collectorId: '',
-      username: '',
-      fullName: '',
-      phone: '',
-      branch: '',
-      accessLevel: '',
-      assignedLocations: '',
-    );
-    _inactivityTimer?.cancel();
-    notifyListeners();
+    _performLogout(dueToInactivity: false);
   }
 
   // Real Backend Authentication
   Future<bool> loginWithCredentials(String username, String password) async {
-    userInteracted();
     try {
       final response = await http.post(
         Uri.parse('$apiBaseUrl/auth/login'),
@@ -371,7 +426,14 @@ class AppState extends ChangeNotifier {
           branch: data['branch'] ?? 'Jay Pharma',
           accessLevel: data['accessLevel'] ?? 'Collector',
           assignedLocations: data['assignedLocations'] ?? 'ALL',
+          managerId: data['managerId']?.toString(),
+          managerName: data['managerName']?.toString(),
         );
+        final serverTimeout = int.tryParse(data['sessionTimeoutMinutes']?.toString() ?? '');
+        sessionTimeoutMinutes = (serverTimeout != null && serverTimeout > 0 && serverTimeout <= 10)
+            ? serverTimeout
+            : 10;
+        wasLoggedOutDueToInactivity = false;
         isLoggedIn = true;
         lastActivityTime = DateTime.now();
         _startInactivityTimer();
@@ -447,6 +509,7 @@ class AppState extends ChangeNotifier {
     required String accessLevel,
     required String assignedLocations,
     String? collectorId,
+    String? managerId,
   }) async {
     try {
       final payload = {
@@ -458,6 +521,7 @@ class AppState extends ChangeNotifier {
         'accessLevel': accessLevel,
         'assignedLocations': assignedLocations.trim(),
         'collectorId': collectorId?.trim(),
+        'managerId': managerId?.trim(),
       };
 
       final response = await http.post(
@@ -474,7 +538,7 @@ class AppState extends ChangeNotifier {
           referenceNo: username.trim(),
           collectorId: collectorId ?? this.collectorId,
           collectorName: collectorName,
-          details: 'Created user $fullName ($accessLevel) with locations: $assignedLocations',
+          details: 'Created user $fullName ($accessLevel) with locations: $assignedLocations${managerId != null && managerId.isNotEmpty ? ' under Manager $managerId' : ''}',
           timestamp: DateTime.now(),
         ));
 
@@ -489,14 +553,89 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  Future<void> toggleUserStatus(String colId) async {
+  // Request Admin Authorization OTP for sensitive operations like deleting/deactivating user
+  Future<bool> requestAdminDeleteOtp() async {
     try {
-      final response = await http.delete(Uri.parse('$apiBaseUrl/users/$colId')).timeout(const Duration(seconds: 5));
+      final response = await http.post(
+        Uri.parse('$apiBaseUrl/users/request-delete-otp'),
+      ).timeout(const Duration(seconds: 5));
+
+      return response.statusCode == 200;
+    } catch (e) {
+      debugPrint('[Request Delete OTP Error]: $e');
+    }
+    return false;
+  }
+
+  /// Requests a reprint OTP from backend and saves to LastGeneratedOtp (never shown in app UI)
+  Future<bool> requestReprintOtp({
+    required String receiptNo,
+    required String customerName,
+  }) async {
+    try {
+      final res = await http.post(
+        Uri.parse('$apiBaseUrl/otp/generate'),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({
+          'collectorId': currentUser.collectorId,
+          'customerCode': 'REPRINT_$receiptNo',
+          'customerName': '$customerName (Reprint #$receiptNo)',
+        }),
+      ).timeout(const Duration(seconds: 5));
+      return res.statusCode == 200;
+    } catch (e) {
+      debugPrint('[requestReprintOtp Error]: $e');
+      return false;
+    }
+  }
+
+  // Delete / Toggle User Status with mandatory Admin OTP Verification
+  Future<void> toggleUserStatus(String colId, {required String otp}) async {
+    if (!isAdmin) {
+      throw Exception('Unauthorized: Only Admin accounts can delete or deactivate users.');
+    }
+    try {
+      final response = await http.delete(
+        Uri.parse('$apiBaseUrl/users/$colId?otp=${Uri.encodeComponent(otp.trim())}'),
+      ).timeout(const Duration(seconds: 6));
       if (response.statusCode == 200) {
+        // Audit log
+        _auditLogs.insert(0, AuditLog(
+          id: 'AUD-${DateTime.now().millisecondsSinceEpoch}',
+          action: 'DELETE_OR_TOGGLE_USER',
+          referenceNo: colId,
+          collectorId: collectorId,
+          collectorName: collectorName,
+          details: 'Admin verified with OTP to update status for user: $colId',
+          timestamp: DateTime.now(),
+        ));
         await fetchAllUsers();
+      } else {
+        final data = jsonDecode(response.body);
+        throw Exception(data['error'] ?? 'Admin OTP verification failed.');
       }
     } catch (e) {
       debugPrint('[Toggle User Error]: $e');
+      rethrow;
+    }
+  }
+
+  Future<void> updateUserAssignedManager(String colId, String? managerId) async {
+    try {
+      final response = await http.put(
+        Uri.parse('$apiBaseUrl/users/$colId/manager'),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({'managerId': managerId?.trim()}),
+      ).timeout(const Duration(seconds: 8));
+
+      if (response.statusCode == 200) {
+        await fetchAllUsers();
+      } else {
+        final data = jsonDecode(response.body);
+        throw Exception(data['error'] ?? 'Failed to update assigned supervisor.');
+      }
+    } catch (e) {
+      debugPrint('[Update Manager Error]: $e');
       rethrow;
     }
   }
@@ -1333,11 +1472,12 @@ class AppState extends ChangeNotifier {
 
   // Check if Day-End was previously finalized or if today is a New Day requiring OTP
   Future<void> checkDayEndStatus({bool forceServer = false}) async {
-    if (currentUser.isAdmin) {
+    if (currentUser.isAdmin || currentUser.isSupervisor) {
       isDayEndFinalized = false;
       dayEndFinalizedAt = null;
       dayStartLockReason = null;
       notifyListeners();
+      startManagerAccessPolling();
       return;
     }
 
@@ -1530,29 +1670,7 @@ class AppState extends ChangeNotifier {
       } catch (_) {}
 
       // 3. Clear local freeze state & record today as unlocked
-      final todayStr = DateFormat('yyyy-MM-dd').format(DateTime.now());
-      isDayEndFinalized = false;
-      dayEndFinalizedAt = null;
-      dayStartLockReason = null;
-      dayStartOtpDispatched = false;
-      dayStartError = null;
-      isVerifyingDayStartOtp = false;
-
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString('last_unlocked_day_${currentUser.collectorId}', todayStr);
-      await prefs.setBool('day_end_finalized_${currentUser.collectorId}', false);
-      await prefs.remove('day_end_finalized_at_${currentUser.collectorId}');
-
-      _auditLogs.insert(0, AuditLog(
-        id: 'AUD-${DateTime.now().millisecondsSinceEpoch}',
-        action: 'DAY_START_AUTHORIZED',
-        referenceNo: 'DAY-START-${DateTime.now().millisecondsSinceEpoch}',
-        collectorId: collectorId,
-        collectorName: collectorName,
-        details: 'Day started and unlocked with OTP authorization.',
-        timestamp: DateTime.now(),
-      ));
-
+      await _unlockDaySessionLocally('OTP Authorization');
       notifyListeners();
       return true;
     } catch (e) {
@@ -1561,6 +1679,240 @@ class AppState extends ChangeNotifier {
       notifyListeners();
       return false;
     }
+  }
+
+  // Common local unlock helper
+  Future<void> _unlockDaySessionLocally([String method = 'Authorization']) async {
+    final todayStr = DateFormat('yyyy-MM-dd').format(DateTime.now());
+    isDayEndFinalized = false;
+    dayEndFinalizedAt = null;
+    dayStartLockReason = null;
+    dayStartOtpDispatched = false;
+    dayStartError = null;
+    isVerifyingDayStartOtp = false;
+    isWaitingForManagerApproval = false;
+    accessRequestStatus = 'APPROVED';
+
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('last_unlocked_day_${currentUser.collectorId}', todayStr);
+    await prefs.setBool('day_end_finalized_${currentUser.collectorId}', false);
+    await prefs.remove('day_end_finalized_at_${currentUser.collectorId}');
+
+    _auditLogs.insert(0, AuditLog(
+      id: 'AUD-${DateTime.now().millisecondsSinceEpoch}',
+      action: 'DAY_START_AUTHORIZED',
+      referenceNo: 'DAY-START-${DateTime.now().millisecondsSinceEpoch}',
+      collectorId: collectorId,
+      collectorName: collectorName,
+      details: 'Day started and unlocked via $method.',
+      timestamp: DateTime.now(),
+    ));
+  }
+
+  // --- Day-Start Manager Access Request Methods ---
+
+  // Request access from assigned Supervisor/Manager
+  Future<bool> requestDayStartAccess() async {
+    isRequestingManagerApproval = true;
+    dayStartError = null;
+    notifyListeners();
+
+    try {
+      final response = await http.post(
+        Uri.parse('$apiBaseUrl/dayend/request-access'),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({
+          'collectorId': currentUser.collectorId,
+          'reason': 'Day Start Authorization',
+        }),
+      ).timeout(const Duration(seconds: 8));
+
+      isRequestingManagerApproval = false;
+
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body);
+        final bool isAlreadyApproved = data['isApproved'] == true;
+        accessRequestManagerName = data['managerName']?.toString() ?? currentUser.managerName ?? 'Management';
+        accessRequestStatus = data['status']?.toString() ?? (isAlreadyApproved ? 'APPROVED' : 'PENDING');
+        accessRequestSentAt = DateTime.now();
+
+        if (isAlreadyApproved) {
+          await _unlockDaySessionLocally('Direct Manager Pre-Approval');
+          notifyListeners();
+          return true;
+        }
+
+        isWaitingForManagerApproval = true;
+        notifyListeners();
+        startAccessStatusPolling();
+        return true;
+      } else {
+        dayStartError = 'Failed to submit access request to manager.';
+        notifyListeners();
+        return false;
+      }
+    } catch (e) {
+      isRequestingManagerApproval = false;
+      dayStartError = 'Error submitting access request: $e';
+      notifyListeners();
+      return false;
+    }
+  }
+
+  // Poll / check status of access request for collector
+  Future<bool> checkAccessRequestStatus() async {
+    try {
+      final response = await http.get(
+        Uri.parse('$apiBaseUrl/dayend/access-requests/status/${currentUser.collectorId}'),
+      ).timeout(const Duration(seconds: 5));
+
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body);
+        final bool isApproved = data['isApproved'] == true;
+        final String status = data['status']?.toString() ?? 'NONE';
+        accessRequestStatus = status;
+
+        if (data['managerName'] != null) {
+          accessRequestManagerName = data['managerName'].toString();
+        }
+
+        if (status == 'PENDING') {
+          isWaitingForManagerApproval = true;
+          startAccessStatusPolling();
+          notifyListeners();
+        } else if (isApproved) {
+          stopAccessStatusPolling();
+          isWaitingForManagerApproval = false;
+          accessRequestStatus = 'APPROVED';
+          await _unlockDaySessionLocally('Manager Direct Approval');
+          notifyListeners();
+          return true;
+        } else if (status == 'REJECTED') {
+          stopAccessStatusPolling();
+          isWaitingForManagerApproval = false;
+          accessRequestStatus = 'REJECTED';
+          dayStartError = 'Your access request was rejected by Management.';
+          notifyListeners();
+          return false;
+        }
+      }
+    } catch (e) {
+      debugPrint('[checkAccessRequestStatus Error]: $e');
+    }
+    return false;
+  }
+
+  void startAccessStatusPolling() {
+    _accessStatusPollingTimer?.cancel();
+    _accessStatusPollingTimer = Timer.periodic(const Duration(seconds: 4), (_) {
+      if (isDayEndFinalized && isWaitingForManagerApproval) {
+        checkAccessRequestStatus();
+      } else {
+        stopAccessStatusPolling();
+      }
+    });
+  }
+
+  void stopAccessStatusPolling() {
+    _accessStatusPollingTimer?.cancel();
+    _accessStatusPollingTimer = null;
+  }
+
+  // Fetch pending access requests for Manager / Supervisor / Admin
+  Future<void> fetchPendingAccessRequests() async {
+    if (!isManager && !isAdmin && !isSupervisor) return;
+
+    try {
+      isLoadingAccessRequests = true;
+      notifyListeners();
+
+      final queryParam = isAdmin ? '' : '?managerId=${Uri.encodeComponent(currentUser.collectorId)}';
+      final response = await http.get(
+        Uri.parse('$apiBaseUrl/dayend/access-requests$queryParam'),
+      ).timeout(const Duration(seconds: 6));
+
+      isLoadingAccessRequests = false;
+      if (response.statusCode == 200) {
+        final List<dynamic> list = jsonDecode(response.body);
+        pendingAccessRequests = list.map((e) => CollectorAccessRequest.fromJson(e)).toList();
+        notifyListeners();
+      }
+    } catch (e) {
+      isLoadingAccessRequests = false;
+      debugPrint('[fetchPendingAccessRequests Error]: $e');
+      notifyListeners();
+    }
+  }
+
+  void startManagerAccessPolling() {
+    _managerAccessPollingTimer?.cancel();
+    if (!isManager && !isAdmin && !isSupervisor) return;
+    fetchPendingAccessRequests();
+    _managerAccessPollingTimer = Timer.periodic(const Duration(seconds: 8), (_) {
+      if (isManager || isAdmin || isSupervisor) {
+        fetchPendingAccessRequests();
+      } else {
+        stopManagerAccessPolling();
+      }
+    });
+  }
+
+  void stopManagerAccessPolling() {
+    _managerAccessPollingTimer?.cancel();
+    _managerAccessPollingTimer = null;
+  }
+
+  // Manager approves collector access request
+  Future<bool> approveCollectorAccessRequest(int requestId) async {
+    try {
+      final response = await http.post(
+        Uri.parse('$apiBaseUrl/dayend/access-requests/$requestId/approve'),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({
+          'approverId': currentUser.collectorId,
+        }),
+      ).timeout(const Duration(seconds: 8));
+
+      if (response.statusCode == 200) {
+        pendingAccessRequests.removeWhere((r) => r.id == requestId);
+        _auditLogs.insert(0, AuditLog(
+          id: 'AUD-${DateTime.now().millisecondsSinceEpoch}',
+          action: 'ACCESS_REQUEST_APPROVED',
+          referenceNo: 'REQ-$requestId',
+          collectorId: collectorId,
+          collectorName: collectorName,
+          details: 'Approved collector day-start access request #$requestId',
+          timestamp: DateTime.now(),
+        ));
+        notifyListeners();
+        return true;
+      }
+    } catch (e) {
+      debugPrint('[approveCollectorAccessRequest Error]: $e');
+    }
+    return false;
+  }
+
+  // Manager rejects collector access request
+  Future<bool> rejectCollectorAccessRequest(int requestId) async {
+    try {
+      final response = await http.post(
+        Uri.parse('$apiBaseUrl/dayend/access-requests/$requestId/reject'),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({
+          'approverId': currentUser.collectorId,
+        }),
+      ).timeout(const Duration(seconds: 8));
+
+      if (response.statusCode == 200) {
+        pendingAccessRequests.removeWhere((r) => r.id == requestId);
+        notifyListeners();
+        return true;
+      }
+    } catch (e) {
+      debugPrint('[rejectCollectorAccessRequest Error]: $e');
+    }
+    return false;
   }
 
   // Manual unlock for admin/testing

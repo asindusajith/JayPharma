@@ -30,7 +30,7 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
     final lang = appState.currentLanguage;
     final isSi = lang == 'si';
 
-    final allUsers = appState.allUsers;
+    final allUsers = appState.allUsers.where((u) => u.collectorId.trim().isNotEmpty).toList();
     final filteredUsers = _searchFilter.trim().isEmpty
         ? allUsers
         : allUsers.where((u) {
@@ -113,23 +113,46 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
                           ],
                         ),
                         const SizedBox(height: 14),
-                        SizedBox(
-                          width: double.infinity,
-                          child: ElevatedButton.icon(
-                            icon: const Icon(Icons.person_add_alt_1_rounded, size: 18),
-                            label: Text(
-                              LocalizationService.tr('add_new_user', lang: lang),
-                              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: ElevatedButton.icon(
+                                icon: const Icon(Icons.person_add_alt_1_rounded, size: 18),
+                                label: Text(
+                                  LocalizationService.tr('add_new_user', lang: lang),
+                                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                                ),
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: const Color(0xFF4F46E5),
+                                  foregroundColor: Colors.white,
+                                  padding: const EdgeInsets.symmetric(vertical: 12),
+                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                                  elevation: 0,
+                                ),
+                                onPressed: () => _showCreateUserDialog(context, appState),
+                              ),
                             ),
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: const Color(0xFF4F46E5),
-                              foregroundColor: Colors.white,
-                              padding: const EdgeInsets.symmetric(vertical: 12),
-                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                              elevation: 0,
-                            ),
-                            onPressed: () => _showCreateUserDialog(context, appState),
-                          ),
+                            if (appState.isAdmin) ...[
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: ElevatedButton.icon(
+                                  icon: const Icon(Icons.supervisor_account_rounded, size: 18),
+                                  label: Text(
+                                    isSi ? 'සුපර්වයිසර් පැවරීම' : 'Assign Supervisors',
+                                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                                  ),
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor: const Color(0xFF0F1E36),
+                                    foregroundColor: Colors.white,
+                                    padding: const EdgeInsets.symmetric(vertical: 12),
+                                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                                    elevation: 0,
+                                  ),
+                                  onPressed: () => _showAssignSupervisorCollectorDialog(context, appState),
+                                ),
+                              ),
+                            ],
+                          ],
                         ),
                       ],
                     ),
@@ -232,15 +255,11 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
         roleTextColor = const Color(0xFF7E22CE);
         roleBorderColor = const Color(0xFFE9D5FF);
         break;
+      case 'supervisor':
       case 'manager':
         roleBgColor = const Color(0xFFEFF6FF);
         roleTextColor = const Color(0xFF1D4ED8);
         roleBorderColor = const Color(0xFFBFDBFE);
-        break;
-      case 'cashier':
-        roleBgColor = const Color(0xFFFEF3C7);
-        roleTextColor = const Color(0xFFB45309);
-        roleBorderColor = const Color(0xFFFDE68A);
         break;
       case 'collector':
       default:
@@ -312,14 +331,12 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
                           ),
                           child: Text(
                             isSi
-                                ? (user.accessLevel == 'Admin'
+                                ? (user.isAdmin
                                     ? 'පරිපාලක'
-                                    : user.accessLevel == 'Manager'
-                                        ? 'කළමනාකරු'
-                                        : user.accessLevel == 'Cashier'
-                                            ? 'අයකැමි'
-                                            : 'එකතුකරන්නා')
-                                : user.accessLevel,
+                                    : user.isSupervisor
+                                        ? 'සුපර්වයිසර්'
+                                        : 'එකතුකරන්නා')
+                                : (user.isSupervisor ? 'Supervisor' : user.accessLevel),
                             style: GoogleFonts.inter(fontSize: 9.5, fontWeight: FontWeight.bold, color: roleTextColor),
                           ),
                         ),
@@ -418,6 +435,130 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
               ),
             ),
           ),
+          // Hierarchy Affiliation (Supervisor for Collectors, Admin for Supervisors)
+          if (user.isCollector) ...[
+            const SizedBox(height: 6),
+            InkWell(
+              onTap: appState.isAdmin
+                  ? () => _showAssignSupervisorCollectorDialog(
+                        context,
+                        appState,
+                        initialCollectorId: user.collectorId,
+                        initialSupervisorId: user.managerId,
+                      )
+                  : null,
+              borderRadius: BorderRadius.circular(8),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFF8FAFC),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(
+                    color: (user.managerId != null && user.managerId!.isNotEmpty)
+                        ? const Color(0xFFCBD5E1)
+                        : const Color(0xFFFCA5A5),
+                    width: 0.8,
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.supervisor_account,
+                      size: 14,
+                      color: (user.managerId != null && user.managerId!.isNotEmpty)
+                          ? const Color(0xFF475569)
+                          : const Color(0xFFDC2626),
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        (user.managerName != null && user.managerName!.isNotEmpty)
+                            ? (isSi ? 'සුපර්වයිසර්: ${user.managerName}' : 'Supervisor: ${user.managerName}')
+                            : (user.managerId != null && user.managerId!.isNotEmpty)
+                                ? (isSi ? 'සුපර්වයිසර් ID: ${user.managerId}' : 'Supervisor ID: ${user.managerId}')
+                                : (isSi ? 'සුපර්වයිසර් කෙනෙකු පවරා නැත (Assign කරන්න)' : 'No Supervisor Assigned (Tap to Assign)'),
+                        style: GoogleFonts.inter(
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w600,
+                          color: (user.managerId != null && user.managerId!.isNotEmpty)
+                              ? const Color(0xFF334155)
+                              : const Color(0xFFDC2626),
+                        ),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    if (appState.isAdmin) ...[
+                      const SizedBox(width: 4),
+                      Container(
+                        padding: const EdgeInsets.all(2),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(4),
+                          border: Border.all(color: const Color(0xFFCBD5E1)),
+                        ),
+                        child: const Icon(Icons.edit_outlined, size: 12, color: Color(0xFF64748B)),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          ] else if (user.isSupervisor) ...[
+            const SizedBox(height: 6),
+            Builder(
+              builder: (context) {
+                final assignedCount = appState.allUsers.where((u) => u.managerId == user.collectorId).length;
+                return InkWell(
+                  onTap: appState.isAdmin
+                      ? () => _showAssignSupervisorCollectorDialog(
+                            context,
+                            appState,
+                            initialSupervisorId: user.collectorId,
+                          )
+                      : null,
+                  borderRadius: BorderRadius.circular(8),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFEFF6FF),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: const Color(0xFFBFDBFE), width: 0.8),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.manage_accounts_rounded, size: 14, color: Color(0xFF2563EB)),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            isSi
+                                ? 'පරිපාලක අධීක්ෂණය යටතේ • පවරා ඇති එකතුකරන්නන්: $assignedCount ක් ඇත'
+                                : 'Supervised Under Admin • $assignedCount Assigned Collectors',
+                            style: GoogleFonts.inter(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w600,
+                              color: const Color(0xFF1D4ED8),
+                            ),
+                          ),
+                        ),
+                        if (appState.isAdmin) ...[
+                          const SizedBox(width: 4),
+                          Container(
+                            padding: const EdgeInsets.all(2),
+                            decoration: BoxDecoration(
+                              color: Colors.white,
+                              borderRadius: BorderRadius.circular(4),
+                              border: Border.all(color: const Color(0xFFBFDBFE)),
+                            ),
+                            child: const Icon(Icons.add_link_rounded, size: 12, color: Color(0xFF2563EB)),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+          ],
         ],
       ),
     );
@@ -471,35 +612,926 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
     );
   }
 
-  void _confirmToggleUser(BuildContext context, AppUser user, AppState appState) {
+  void _showAssignSupervisorCollectorDialog(
+    BuildContext context,
+    AppState appState, {
+    String? initialSupervisorId,
+    String? initialCollectorId,
+  }) {
     showDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(
-          user.isActive ? 'Deactivate User?' : 'Activate User?',
-          style: GoogleFonts.inter(fontSize: 16, fontWeight: FontWeight.bold),
-        ),
-        content: Text(
-          'Are you sure you want to ${user.isActive ? 'deactivate' : 'activate'} login access for ${user.fullName} (${user.username})?',
-          style: GoogleFonts.inter(fontSize: 13),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancel'),
+      barrierDismissible: true,
+      builder: (_) => _AssignSupervisorCollectorDialog(
+        appState: appState,
+        initialSupervisorId: initialSupervisorId,
+        initialCollectorId: initialCollectorId,
+      ),
+    );
+  }
+
+  void _confirmToggleUser(BuildContext context, AppUser user, AppState appState) {
+    final lang = appState.currentLanguage;
+    final isSi = lang == 'si';
+
+    // 1. Strict Security Enforced: Only Admin accounts can delete or deactivate users
+    if (!appState.isAdmin) {
+      showDialog(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          title: Row(
+            children: [
+              const Icon(Icons.gpp_bad_rounded, color: Color(0xFFDC2626), size: 24),
+              const SizedBox(width: 8),
+              Text(
+                isSi ? 'පරිපාලක අවසර අවශ්‍යයි' : 'Admin Authorization Required',
+                style: GoogleFonts.inter(fontSize: 15, fontWeight: FontWeight.bold, color: AppTheme.textDark),
+              ),
+            ],
           ),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: user.isActive ? AppTheme.dangerRed : AppTheme.successGreen,
-              foregroundColor: Colors.white,
+          content: Text(
+            isSi
+                ? 'කිසිදු පරිශීලක ගිණුමක් මකා දැමීමට හෝ අක්‍රිය කිරීමට වෙනත් ගිණුම් වලට අවසර නැත. මෙය කළ හැක්කේ පද්ධති පරිපාලක (Admin) ගිණුම් වලින් OTP සත්‍යාපනය මඟින් පමණි.'
+                : 'Unauthorized: No users or data can be deleted or deactivated without an Admin account. Modifying user access requires Admin OTP verification.',
+            style: GoogleFonts.inter(fontSize: 13, color: AppTheme.textMuted, height: 1.4),
+          ),
+          actions: [
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFF4F46E5),
+                foregroundColor: Colors.white,
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+              ),
+              onPressed: () => Navigator.pop(ctx),
+              child: Text(isSi ? 'තේරුණා' : 'Understood'),
             ),
-            onPressed: () async {
-              Navigator.pop(ctx);
-              await appState.toggleUserStatus(user.collectorId);
-            },
-            child: Text(user.isActive ? 'Deactivate' : 'Activate'),
+          ],
+        ),
+      );
+      return;
+    }
+
+    // 2. Admin account authorized -> prompt for Admin OTP Verification
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => _AdminOtpVerificationDialog(
+        user: user,
+        appState: appState,
+      ),
+    );
+  }
+}
+
+// Dialog for Admins to assign or change a Collector's Supervising Account
+class _AssignSupervisorCollectorDialog extends StatefulWidget {
+  final AppState appState;
+  final String? initialSupervisorId;
+  final String? initialCollectorId;
+
+  const _AssignSupervisorCollectorDialog({
+    required this.appState,
+    this.initialSupervisorId,
+    this.initialCollectorId,
+  });
+
+  @override
+  State<_AssignSupervisorCollectorDialog> createState() => _AssignSupervisorCollectorDialogState();
+}
+
+class _AssignSupervisorCollectorDialogState extends State<_AssignSupervisorCollectorDialog> {
+  String? _selectedSupervisorId;
+  String? _selectedCollectorId;
+  bool _isSubmitting = false;
+  String? _errorMessage;
+
+  @override
+  void initState() {
+    super.initState();
+    final supervisors = widget.appState.allUsers
+        .where((u) => u.isActive && u.isSupervisor && u.collectorId.trim().isNotEmpty)
+        .toList();
+    if (widget.initialSupervisorId != null &&
+        supervisors.any((s) => s.collectorId == widget.initialSupervisorId)) {
+      _selectedSupervisorId = widget.initialSupervisorId;
+    } else if (supervisors.isNotEmpty) {
+      _selectedSupervisorId = supervisors.first.collectorId;
+    }
+
+    final collectors = widget.appState.allUsers
+        .where((u) => u.isActive && u.isCollector && u.collectorId.trim().isNotEmpty)
+        .toList();
+    if (widget.initialCollectorId != null &&
+        collectors.any((c) => c.collectorId == widget.initialCollectorId)) {
+      _selectedCollectorId = widget.initialCollectorId;
+    }
+  }
+
+  Future<void> _assignCollector(String supervisorId, String collectorId) async {
+    final isSi = widget.appState.currentLanguage == 'si';
+    if (supervisorId.trim().isEmpty) {
+      setState(() => _errorMessage = isSi ? 'කරුණාකර සුපර්වයිසර් කෙනෙකු තෝරන්න.' : 'Please select a supervisor.');
+      return;
+    }
+    if (collectorId.trim().isEmpty) {
+      setState(() => _errorMessage = isSi ? 'කරුණාකර එකතුකරන්නෙකු තෝරන්න.' : 'Please select a collector.');
+      return;
+    }
+
+    // Check single-supervisor policy
+    final collectorMatches = widget.appState.allUsers.where((u) => u.collectorId == collectorId);
+    if (collectorMatches.isEmpty) return;
+    final collector = collectorMatches.first;
+
+    if (collector.managerId != null &&
+        collector.managerId!.isNotEmpty &&
+        collector.managerId != supervisorId) {
+      final oldSupName = collector.managerName ?? collector.managerId;
+      setState(() => _errorMessage = isSi
+          ? 'මෙම එකතුකරන්නා (${collector.fullName}) දැනටමත් "$oldSupName" වෙත පවරා ඇත. එක් සුපර්වයිසර් කෙනෙකුට පවරා ඇති එකතුකරන්නෙකු තවත් සුපර්වයිසර් කෙනෙකුට පැවරිය නොහැක.'
+          : 'This collector (${collector.fullName}) is already assigned to "$oldSupName". A collector assigned to one supervisor cannot be assigned to another supervisor.');
+      return;
+    }
+
+    setState(() {
+      _isSubmitting = true;
+      _errorMessage = null;
+    });
+
+    try {
+      await widget.appState.updateUserAssignedManager(collectorId, supervisorId);
+      if (mounted) {
+        setState(() {
+          _isSubmitting = false;
+          _selectedCollectorId = null;
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              isSi ? 'එකතුකරන්නා සුපර්වයිසර් වෙත සාර්ථකව පවරන ලදී!' : 'Collector assigned to supervisor successfully!',
+            ),
+            backgroundColor: const Color(0xFF16A34A),
           ),
-        ],
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _isSubmitting = false;
+          _errorMessage = e.toString().replaceAll('Exception: ', '');
+        });
+      }
+    }
+  }
+
+  Future<void> _unassignCollector(String colId) async {
+    final isSi = widget.appState.currentLanguage == 'si';
+    setState(() {
+      _isSubmitting = true;
+      _errorMessage = null;
+    });
+
+    try {
+      await widget.appState.updateUserAssignedManager(colId, null);
+      if (mounted) {
+        setState(() {
+          _isSubmitting = false;
+          if (_selectedCollectorId == colId) _selectedCollectorId = null;
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(isSi ? 'එකතුකරන්නාගේ පැවරීම ඉවත් කරන ලදී.' : 'Collector unassigned.'),
+            backgroundColor: const Color(0xFF475569),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _isSubmitting = false;
+          _errorMessage = e.toString().replaceAll('Exception: ', '');
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final lang = widget.appState.currentLanguage;
+    final isSi = lang == 'si';
+
+    // 1. Available Supervisors: ONLY accounts where isSupervisor is true (NEVER Admin!)
+    final supervisors = widget.appState.allUsers
+        .where((u) => u.isActive && u.isSupervisor && u.collectorId.trim().isNotEmpty)
+        .toList();
+
+    // 2. Available Collectors
+    final collectors = widget.appState.allUsers
+        .where((u) => u.isActive && u.isCollector && u.collectorId.trim().isNotEmpty)
+        .toList();
+
+    // Safe validated IDs
+    final validSupervisorId = supervisors.any((s) => s.collectorId == _selectedSupervisorId)
+        ? _selectedSupervisorId
+        : (supervisors.isNotEmpty ? supervisors.first.collectorId : null);
+
+    final validCollectorId = collectors.any((c) => c.collectorId == _selectedCollectorId)
+        ? _selectedCollectorId
+        : null;
+
+    // Collectors currently assigned to the selected supervisor
+    final assignedUnderThisSupervisor = validSupervisorId != null
+        ? collectors.where((c) => c.managerId == validSupervisorId).toList()
+        : <AppUser>[];
+
+    // Check if the currently selected collector is assigned to another supervisor
+    AppUser? selectedCollectorUser;
+    if (validCollectorId != null) {
+      final matches = collectors.where((c) => c.collectorId == validCollectorId);
+      if (matches.isNotEmpty) {
+        selectedCollectorUser = matches.first;
+      }
+    }
+
+    final isAssignedToOther = selectedCollectorUser != null &&
+        selectedCollectorUser.managerId != null &&
+        selectedCollectorUser.managerId!.isNotEmpty &&
+        selectedCollectorUser.managerId != validSupervisorId;
+
+    return Dialog(
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 480, maxHeight: 680),
+        child: Padding(
+          padding: const EdgeInsets.all(22),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              // Header
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Expanded(
+                    child: Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.all(8),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFEFF6FF),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: const Icon(Icons.supervisor_account_rounded, color: Color(0xFF2563EB), size: 22),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                isSi ? 'සුපර්වයිසර් සහ එකතුකරන්නන් පැවරීම' : 'Assign Supervisors & Collectors',
+                                style: GoogleFonts.inter(fontSize: 14, fontWeight: FontWeight.bold, color: AppTheme.textDark),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              Text(
+                                isSi ? 'පරිපාලක (Admin) කළමනාකරණ මෙවලම' : 'Admin Supervisory Assignment Tool',
+                                style: GoogleFonts.inter(fontSize: 11, color: AppTheme.textMuted),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.close, size: 20, color: Color(0xFF94A3B8)),
+                    onPressed: () => Navigator.pop(context),
+                  ),
+                ],
+              ),
+              const Divider(height: 20),
+
+              Expanded(
+                child: SingleChildScrollView(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      // Rule banner
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFF0FDF4),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: const Color(0xFFBBF7D0)),
+                        ),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Icon(Icons.verified_user_outlined, size: 16, color: Color(0xFF16A34A)),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                isSi
+                                    ? 'නීතිය: එක් සුපර්වයිසර් කෙනෙකුට පවරා ඇති එකතුකරන්නෙකු (Collector) තවත් සුපර්වයිසර් කෙනෙකුට පැවරිය නොහැක.'
+                                    : 'Policy: A collector assigned to one supervisor cannot be assigned to another supervisor.',
+                                style: GoogleFonts.inter(fontSize: 11, color: const Color(0xFF15803D), height: 1.3),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 14),
+
+                      if (_errorMessage != null) ...[
+                        Container(
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFFEE2E2),
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: const Color(0xFFFCA5A5)),
+                          ),
+                          child: Row(
+                            children: [
+                              const Icon(Icons.error_outline, color: Color(0xFFDC2626), size: 18),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  _errorMessage!,
+                                  style: GoogleFonts.inter(fontSize: 11.5, color: const Color(0xFF991B1B)),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+                      ],
+
+                      // 1. DROPDOWN 1: SUPERVISOR ACCOUNTS
+                      Text(
+                        isSi ? '1. සුපර්වයිසර් ගිණුම (Supervisor Account) *' : '1. Supervisor Account *',
+                        style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.bold, color: AppTheme.textDark),
+                      ),
+                      const SizedBox(height: 6),
+                      if (supervisors.isEmpty)
+                        Container(
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFFEF2F2),
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: const Color(0xFFFCA5A5)),
+                          ),
+                          child: Text(
+                            isSi
+                                ? 'පද්ධතියේ සුපර්වයිසර් (Supervisor) ගිණුම් නැත. කරුණාකර පළමුව Supervisor ගිණුමක් සාදන්න.'
+                                : 'No Supervisor accounts registered in system. Please add a Supervisor account first.',
+                            style: GoogleFonts.inter(fontSize: 11.5, color: const Color(0xFFDC2626)),
+                          ),
+                        )
+                      else
+                        DropdownButtonFormField<String>(
+                          value: validSupervisorId,
+                          isExpanded: true,
+                          decoration: InputDecoration(
+                            isDense: true,
+                            prefixIcon: const Icon(Icons.manage_accounts_rounded, size: 18, color: Color(0xFF2563EB)),
+                            border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                          ),
+                          items: supervisors.map((s) {
+                            final name = s.fullName.isNotEmpty ? s.fullName : s.username;
+                            return DropdownMenuItem(
+                              value: s.collectorId,
+                              child: Text(
+                                '$name (${s.username})',
+                                style: GoogleFonts.inter(fontSize: 12.5, fontWeight: FontWeight.w600),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            );
+                          }).toList(),
+                          onChanged: (val) {
+                            setState(() {
+                              _selectedSupervisorId = val;
+                              _errorMessage = null;
+                            });
+                          },
+                        ),
+                      const SizedBox(height: 14),
+
+                      // 2. DROPDOWN 2: COLLECTORS USER ACCOUNTS
+                      Text(
+                        isSi ? '2. එකතුකරන්නාගේ ගිණුම (Collector Account) *' : '2. Collector User Account *',
+                        style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.bold, color: AppTheme.textDark),
+                      ),
+                      const SizedBox(height: 6),
+                      if (collectors.isEmpty)
+                        Container(
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFF8FAFC),
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: const Color(0xFFCBD5E1)),
+                          ),
+                          child: Text(
+                            isSi ? 'එකතුකරන්නන්ගේ ගිණුම් හමු නොවීය.' : 'No Collector accounts found.',
+                            style: GoogleFonts.inter(fontSize: 11.5, color: AppTheme.textMuted),
+                          ),
+                        )
+                      else
+                        DropdownButtonFormField<String>(
+                          value: validCollectorId,
+                          isExpanded: true,
+                          decoration: InputDecoration(
+                            isDense: true,
+                            hintText: isSi ? 'පැවරීම සඳහා එකතුකරන්නෙකු තෝරන්න...' : 'Select a Collector to assign...',
+                            prefixIcon: const Icon(Icons.person_pin, size: 18, color: Color(0xFF047857)),
+                            border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                          ),
+                          items: collectors.map((c) {
+                            final isUnassigned = c.managerId == null || c.managerId!.isEmpty;
+                            final isAssignedToThis = c.managerId == validSupervisorId;
+
+                            String statusLabel;
+                            Color statusColor;
+                            if (isUnassigned) {
+                              statusLabel = isSi ? 'පවරා නැත (Ready)' : 'Unassigned (Ready)';
+                              statusColor = const Color(0xFF16A34A);
+                            } else if (isAssignedToThis) {
+                              statusLabel = isSi ? 'මෙම අයට පවරා ඇත' : 'Assigned here';
+                              statusColor = const Color(0xFF2563EB);
+                            } else {
+                              statusLabel = isSi ? 'වෙනත් අයට: ${c.managerName ?? c.managerId}' : 'Locked: ${c.managerName ?? c.managerId}';
+                              statusColor = const Color(0xFFDC2626);
+                            }
+
+                            final displayName = c.fullName.isNotEmpty ? c.fullName : (c.username.isNotEmpty ? c.username : c.collectorId);
+
+                            return DropdownMenuItem<String>(
+                              value: c.collectorId,
+                              child: Text.rich(
+                                TextSpan(
+                                  text: '$displayName (${c.collectorId})  ',
+                                  style: GoogleFonts.inter(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w500,
+                                    color: AppTheme.textDark,
+                                  ),
+                                  children: [
+                                    TextSpan(
+                                      text: '• $statusLabel',
+                                      style: GoogleFonts.inter(
+                                        fontSize: 10.5,
+                                        fontWeight: FontWeight.bold,
+                                        color: statusColor,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            );
+                          }).toList(),
+                          onChanged: (val) {
+                            setState(() {
+                              _selectedCollectorId = val;
+                              _errorMessage = null;
+                            });
+                          },
+                        ),
+
+                      if (isAssignedToOther) ...[
+                        const SizedBox(height: 8),
+                        Container(
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFFFFBEB),
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: const Color(0xFFFDE68A)),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  const Icon(Icons.lock, size: 14, color: Color(0xFFD97706)),
+                                  const SizedBox(width: 6),
+                                  Expanded(
+                                    child: Text(
+                                      isSi
+                                          ? 'අවවාදයයි: මෙම එකතුකරන්නා දැනටමත් "${selectedCollectorUser!.managerName ?? selectedCollectorUser.managerId}" වෙත පවරා ඇත.'
+                                          : 'Locked: This collector is already assigned to "${selectedCollectorUser!.managerName ?? selectedCollectorUser.managerId}".',
+                                      style: GoogleFonts.inter(fontSize: 11, fontWeight: FontWeight.bold, color: const Color(0xFFB45309)),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                isSi
+                                    ? 'නීතිය අනුව එකතුකරන්නෙකු තවත් සුපර්වයිසර් කෙනෙකුට පැවරිය නොහැක. මොහු වෙනස් කිරීමට අවශ්‍ය නම් පහත බොත්තම ඔබා පෙර සුපර්වයිසර් වෙතින් ඉවත් කරන්න.'
+                                    : 'A collector cannot be assigned to another supervisor. To reassign, unassign from previous supervisor first.',
+                                style: GoogleFonts.inter(fontSize: 10.5, color: const Color(0xFF92400E)),
+                              ),
+                              const SizedBox(height: 6),
+                              OutlinedButton.icon(
+                                icon: const Icon(Icons.link_off, size: 14, color: Color(0xFFDC2626)),
+                                label: Text(
+                                  isSi ? 'පෙර සුපර්වයිසර් වෙතින් ඉවත් කරන්න (Unassign)' : 'Unassign from current supervisor',
+                                  style: const TextStyle(fontSize: 11, color: Color(0xFFDC2626), fontWeight: FontWeight.bold),
+                                ),
+                                style: OutlinedButton.styleFrom(
+                                  side: const BorderSide(color: Color(0xFFFCA5A5)),
+                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                ),
+                                onPressed: () => _unassignCollector(selectedCollectorUser!.collectorId),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: 16),
+
+                      // Currently assigned collectors under this supervisor
+                      Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFF8FAFC),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: const Color(0xFFE2E8F0)),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Text(
+                                  isSi ? 'මෙම සුපර්වයිසර් යටතේ සිටින එකතුකරන්නන්' : 'Collectors Supervised under this Account',
+                                  style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.bold, color: AppTheme.textDark),
+                                ),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFFEFF6FF),
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                  child: Text(
+                                    '${assignedUnderThisSupervisor.length} assigned',
+                                    style: GoogleFonts.inter(fontSize: 10.5, fontWeight: FontWeight.bold, color: const Color(0xFF2563EB)),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 8),
+                            if (assignedUnderThisSupervisor.isEmpty)
+                              Text(
+                                isSi ? 'තවමත් කිසිදු එකතුකරන්නෙකු පවරා නැත.' : 'No collectors assigned yet.',
+                                style: GoogleFonts.inter(fontSize: 11, color: AppTheme.textMuted),
+                              )
+                            else
+                              Wrap(
+                                spacing: 6,
+                                runSpacing: 6,
+                                children: assignedUnderThisSupervisor.map((c) {
+                                  return Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                    decoration: BoxDecoration(
+                                      color: Colors.white,
+                                      borderRadius: BorderRadius.circular(8),
+                                      border: Border.all(color: const Color(0xFFCBD5E1)),
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        const Icon(Icons.person, size: 14, color: Color(0xFF047857)),
+                                        const SizedBox(width: 4),
+                                        Text(
+                                          '${c.fullName.isNotEmpty ? c.fullName : c.username} (${c.collectorId})',
+                                          style: GoogleFonts.inter(fontSize: 11, fontWeight: FontWeight.w600),
+                                        ),
+                                        const SizedBox(width: 4),
+                                        InkWell(
+                                          onTap: () => _unassignCollector(c.collectorId),
+                                          child: const Icon(Icons.cancel, size: 14, color: Color(0xFF94A3B8)),
+                                        ),
+                                      ],
+                                    ),
+                                  );
+                                }).toList(),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 16),
+
+              // Action buttons
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  TextButton(
+                    onPressed: _isSubmitting ? null : () => Navigator.pop(context),
+                    child: Text(LocalizationService.tr('cancel', lang: lang)),
+                  ),
+                  const SizedBox(width: 8),
+                  ElevatedButton(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xFF2563EB),
+                      foregroundColor: Colors.white,
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 11),
+                    ),
+                    onPressed: (_isSubmitting || isAssignedToOther || validCollectorId == null || validSupervisorId == null)
+                        ? null
+                        : () => _assignCollector(validSupervisorId, validCollectorId),
+                    child: _isSubmitting
+                        ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
+                        : Text(
+                            isSi ? 'සුපර්වයිසර්ට පවරන්න' : 'Assign to Supervisor',
+                            style: const TextStyle(fontWeight: FontWeight.bold),
+                          ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// Dialog requiring Admin Security OTP for user deletion or deactivation
+class _AdminOtpVerificationDialog extends StatefulWidget {
+  final AppUser user;
+  final AppState appState;
+
+  const _AdminOtpVerificationDialog({required this.user, required this.appState});
+
+  @override
+  State<_AdminOtpVerificationDialog> createState() => _AdminOtpVerificationDialogState();
+}
+
+class _AdminOtpVerificationDialogState extends State<_AdminOtpVerificationDialog> {
+  final _otpController = TextEditingController();
+  bool _isRequestingOtp = true;
+  bool _isSubmitting = false;
+  bool _otpDispatched = false;
+  String? _errorMessage;
+
+  @override
+  void initState() {
+    super.initState();
+    _requestOtp();
+  }
+
+  @override
+  void dispose() {
+    _otpController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _requestOtp() async {
+    setState(() {
+      _isRequestingOtp = true;
+      _errorMessage = null;
+    });
+    try {
+      final ok = await widget.appState.requestAdminDeleteOtp();
+      setState(() {
+        _isRequestingOtp = false;
+        _otpDispatched = ok;
+      });
+    } catch (e) {
+      setState(() {
+        _isRequestingOtp = false;
+        _errorMessage = 'Failed to generate security OTP.';
+      });
+    }
+  }
+
+  Future<void> _verifyAndExecute() async {
+    final enteredOtp = _otpController.text.trim();
+    final isSi = widget.appState.currentLanguage == 'si';
+
+    if (enteredOtp.isEmpty) {
+      setState(() => _errorMessage = isSi ? 'කරුණාකර ඉලක්කම් 6ක OTP අංකය ඇතුළත් කරන්න.' : 'Please enter the 6-digit OTP.');
+      return;
+    }
+
+    setState(() {
+      _isSubmitting = true;
+      _errorMessage = null;
+    });
+
+    try {
+      await widget.appState.toggleUserStatus(widget.user.collectorId, otp: enteredOtp);
+      if (mounted) {
+        Navigator.pop(context);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              isSi
+                  ? 'පරිශීලක තත්ත්වය සාර්ථකව වෙනස් කරන ලදී!'
+                  : 'User status successfully updated!',
+            ),
+            backgroundColor: const Color(0xFF16A34A),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _isSubmitting = false;
+          _errorMessage = e.toString().replaceAll('Exception: ', '');
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final lang = widget.appState.currentLanguage;
+    final isSi = lang == 'si';
+    final isDeactivating = widget.user.isActive;
+
+    return Dialog(
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 440),
+        child: Padding(
+          padding: const EdgeInsets.all(22),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: isDeactivating ? const Color(0xFFFEE2E2) : const Color(0xFFDCFCE7),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Icon(
+                      isDeactivating ? Icons.delete_forever_rounded : Icons.verified_user_rounded,
+                      color: isDeactivating ? const Color(0xFFDC2626) : const Color(0xFF16A34A),
+                      size: 24,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          isDeactivating
+                              ? (isSi ? 'පරිශීලක ගිණුම අක්‍රිය කිරීම' : 'Deactivate / Delete User')
+                              : (isSi ? 'පරිශීලක ගිණුම සක්‍රිය කිරීම' : 'Activate User Account'),
+                          style: GoogleFonts.inter(fontSize: 15, fontWeight: FontWeight.bold, color: AppTheme.textDark),
+                        ),
+                        Text(
+                          '${widget.user.fullName} (${widget.user.username})',
+                          style: GoogleFonts.inter(fontSize: 11.5, color: AppTheme.textMuted),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const Divider(height: 24),
+
+              // Security notice
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFFFBEB),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: const Color(0xFFFDE68A)),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Icon(Icons.shield_outlined, color: Color(0xFFD97706), size: 18),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        isSi
+                            ? 'ආරක්ෂිත පියවර: පරිශීලක ගිණුම් මකා දැමීම හෝ අක්‍රිය කිරීම පරිපාලක (Admin) OTP මඟින් තහවුරු කළ යුතුය.'
+                            : 'Security Policy: Modifying or deactivating user accounts requires mandatory Admin OTP verification.',
+                        style: GoogleFonts.inter(fontSize: 11, color: const Color(0xFF92400E), height: 1.3),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 14),
+
+              // OTP Dispatched notice (OTP code is NEVER shown inside the app)
+              if (_isRequestingOtp)
+                const Center(
+                  child: Padding(
+                    padding: EdgeInsets.symmetric(vertical: 12),
+                    child: SizedBox(
+                      width: 24,
+                      height: 24,
+                      child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF4F46E5)),
+                    ),
+                  ),
+                )
+              else if (_otpDispatched)
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFEEF2FF),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: const Color(0xFFC7D2FE)),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.send_rounded, size: 16, color: Color(0xFF4338CA)),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          isSi
+                              ? 'පරිපාලක ආරක්ෂක OTP අංකය Management / Server වෙත යොමු කරන ලදී. කරුණාකර ලැබෙන අංක 6 ඇතුළත් කරන්න.'
+                              : 'Admin Security OTP has been dispatched to Management. Please obtain and enter the 6-digit code below.',
+                          style: GoogleFonts.inter(fontSize: 11.5, fontWeight: FontWeight.w600, color: const Color(0xFF3730A3)),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+
+              if (_errorMessage != null) ...[
+                const SizedBox(height: 10),
+                Container(
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFEE2E2),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Text(
+                    _errorMessage!,
+                    style: GoogleFonts.inter(fontSize: 11.5, color: const Color(0xFF991B1B)),
+                  ),
+                ),
+              ],
+              const SizedBox(height: 14),
+
+              Text(
+                isSi ? 'ඉලක්කම් 6ක OTP අංකය ඇතුළත් කරන්න *' : 'Enter 6-Digit OTP *',
+                style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(height: 6),
+              TextField(
+                controller: _otpController,
+                keyboardType: TextInputType.number,
+                maxLength: 6,
+                textAlign: TextAlign.center,
+                style: GoogleFonts.robotoMono(fontSize: 18, fontWeight: FontWeight.bold, letterSpacing: 4),
+                decoration: InputDecoration(
+                  counterText: '',
+                  hintText: '••••••',
+                  hintStyle: GoogleFonts.robotoMono(fontSize: 18, letterSpacing: 4, color: AppTheme.textMuted),
+                  isDense: true,
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                ),
+              ),
+              const SizedBox(height: 18),
+
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  TextButton(
+                    onPressed: _isSubmitting ? null : () => Navigator.pop(context),
+                    child: Text(LocalizationService.tr('cancel', lang: lang)),
+                  ),
+                  const SizedBox(width: 8),
+                  ElevatedButton(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: isDeactivating ? AppTheme.dangerRed : AppTheme.successGreen,
+                      foregroundColor: Colors.white,
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                    ),
+                    onPressed: _isSubmitting ? null : _verifyAndExecute,
+                    child: _isSubmitting
+                        ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
+                        : Text(
+                            isDeactivating
+                                ? (isSi ? 'තහවුරු කර අක්‍රිය කරන්න' : 'Verify & Deactivate')
+                                : (isSi ? 'තහවුරු කර සක්‍රිය කරන්න' : 'Verify & Activate'),
+                            style: const TextStyle(fontWeight: FontWeight.bold),
+                          ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -524,6 +1556,7 @@ class _CreateUserDialogState extends State<_CreateUserDialog> {
   final _searchLocationController = TextEditingController();
 
   String _accessLevel = 'Collector';
+  String? _selectedManagerId;
   bool _allLocationsChecked = true;
   final Set<String> _selectedCustomerCodes = {};
   bool _obscurePassword = true;
@@ -536,6 +1569,12 @@ class _CreateUserDialogState extends State<_CreateUserDialog> {
     super.initState();
     _allLocationsChecked = true;
     _selectedCustomerCodes.addAll(widget.appState.customers.map((c) => c.code.trim()));
+    final availableSupervisors = widget.appState.allUsers
+        .where((u) => u.isActive && u.isSupervisor)
+        .toList();
+    if (availableSupervisors.isNotEmpty) {
+      _selectedManagerId = availableSupervisors.first.collectorId;
+    }
   }
 
   @override
@@ -576,6 +1615,13 @@ class _CreateUserDialogState extends State<_CreateUserDialog> {
       return;
     }
 
+    if (_accessLevel == 'Collector' && (_selectedManagerId == null || _selectedManagerId!.isEmpty)) {
+      setState(() => _errorMessage = isSi
+          ? 'කරුණාකර මෙම එකතුකරන්නාට අදාළ සුපර්වයිසර් තෝරන්න.'
+          : 'Please select an assigned Supervisor for this Collector.');
+      return;
+    }
+
     String assignedLocationsString;
     if (_allLocationsChecked || _selectedCustomerCodes.length == widget.appState.customers.length) {
       assignedLocationsString = 'ALL';
@@ -599,6 +1645,7 @@ class _CreateUserDialogState extends State<_CreateUserDialog> {
         username: username,
         password: password,
         accessLevel: _accessLevel,
+        managerId: _accessLevel == 'Collector' ? _selectedManagerId : null,
         phone: _phoneController.text.trim(),
         assignedLocations: assignedLocationsString,
       );
@@ -752,8 +1799,20 @@ class _CreateUserDialogState extends State<_CreateUserDialog> {
                                     isDense: true,
                                     border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
                                   ),
-                                  items: ['Collector', 'Cashier', 'Manager', 'Admin']
-                                      .map((r) => DropdownMenuItem(value: r, child: Text(r, style: GoogleFonts.inter(fontSize: 13))))
+                                  items: ['Collector', 'Supervisor', 'Admin']
+                                      .map((r) => DropdownMenuItem(
+                                            value: r,
+                                            child: Text(
+                                              isSi
+                                                  ? (r == 'Admin'
+                                                      ? 'පරිපාලක (Admin)'
+                                                      : r == 'Supervisor'
+                                                          ? 'සුපර්වයිසර් (Supervisor)'
+                                                          : 'එකතුකරන්නා (Collector)')
+                                                  : r,
+                                              style: GoogleFonts.inter(fontSize: 12.5),
+                                            ),
+                                          ))
                                       .toList(),
                                   onChanged: (val) {
                                     if (val != null) setState(() => _accessLevel = val);
@@ -764,6 +1823,60 @@ class _CreateUserDialogState extends State<_CreateUserDialog> {
                           ),
                         ],
                       ),
+                      if (_accessLevel == 'Collector') ...[
+                        const SizedBox(height: 12),
+                        Text(
+                          isSi ? 'පවරන ලද සුපර්වයිසර් (Assigned Supervisor) *' : 'Assigned Supervisor *',
+                          style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w600),
+                        ),
+                        const SizedBox(height: 4),
+                        Builder(
+                          builder: (context) {
+                            final availableSupervisors = widget.appState.allUsers
+                                .where((u) => u.isActive && u.isSupervisor)
+                                .toList();
+
+                            if (availableSupervisors.isEmpty) {
+                              return Container(
+                                padding: const EdgeInsets.all(10),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFFFEF2F2),
+                                  borderRadius: BorderRadius.circular(8),
+                                  border: Border.all(color: const Color(0xFFFCA5A5)),
+                                ),
+                                child: Text(
+                                  isSi
+                                      ? 'සුපර්වයිසර් (Supervisor) ගිණුම් පද්ධතියේ නැත. කරුණාකර පළමුව Supervisor ගිණුමක් සාදන්න.'
+                                      : 'No Supervisor accounts registered. Please add a Supervisor account first.',
+                                  style: GoogleFonts.inter(fontSize: 11.5, color: const Color(0xFFDC2626)),
+                                ),
+                              );
+                            }
+
+                            return DropdownButtonFormField<String>(
+                              value: availableSupervisors.any((s) => s.collectorId == _selectedManagerId)
+                                  ? _selectedManagerId
+                                  : availableSupervisors.first.collectorId,
+                              decoration: InputDecoration(
+                                isDense: true,
+                                prefixIcon: const Icon(Icons.supervisor_account, size: 18, color: Color(0xFF2563EB)),
+                                border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                              ),
+                              items: availableSupervisors
+                                  .map((m) => DropdownMenuItem(
+                                        value: m.collectorId,
+                                        child: Text(
+                                          '${m.fullName} (${m.username})',
+                                          style: GoogleFonts.inter(fontSize: 12.5, fontWeight: FontWeight.w600),
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                      ))
+                                  .toList(),
+                              onChanged: (val) => setState(() => _selectedManagerId = val),
+                            );
+                          },
+                        ),
+                      ],
                       const SizedBox(height: 12),
 
                       // Username & Password Row

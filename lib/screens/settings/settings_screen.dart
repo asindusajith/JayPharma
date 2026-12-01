@@ -12,6 +12,7 @@ import '../../services/receipt_printer_service.dart';
 import '../../services/bluetooth_printer_service.dart';
 import '../../services/app_lock_service.dart';
 import 'user_management_screen.dart';
+import 'cloud_settings_screen.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -737,6 +738,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 _buildAppLockCard(context, lang),
                 const SizedBox(height: 16),
 
+                // 3. Cloud Settings (Direct Google Drive Document Scan Upload)
+                _buildCloudSettingsCard(context, lang),
+                const SizedBox(height: 16),
+
                 // Portable Receipt Printer Settings (Direct Bluetooth POS)
                 Card(
                   elevation: 0,
@@ -1256,6 +1261,97 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     Navigator.push(
                       context,
                       MaterialPageRoute(builder: (_) => const UserManagementScreen()),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildCloudSettingsCard(BuildContext context, String lang) {
+    final isSi = lang == 'si';
+
+    return Card(
+      elevation: 0,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: const BorderSide(color: Color(0xFFE2E8F0)),
+      ),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: () {
+          Navigator.push(
+            context,
+            MaterialPageRoute(builder: (_) => const CloudSettingsScreen()),
+          );
+        },
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFECFDF5),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: const Icon(Icons.add_to_drive_rounded, color: Color(0xFF059669), size: 24),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          isSi ? 'Cloud සැකසුම් (Google Drive)' : 'Cloud Settings (Google Drive)',
+                          style: GoogleFonts.inter(fontSize: 14, fontWeight: FontWeight.bold, color: AppTheme.textDark),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          isSi
+                              ? 'Scan කළ ලේඛන කෙලින්ම Google Drive වෙත upload කිරීම සකසන්න'
+                              : 'Configure Google Drive account for direct scanned document uploads',
+                          style: GoogleFonts.inter(fontSize: 11, color: AppTheme.textMuted),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              SizedBox(
+                width: double.infinity,
+                child: ElevatedButton.icon(
+                  icon: const Icon(Icons.cloud_upload_rounded, size: 18),
+                  label: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Text(
+                        isSi ? 'Cloud Settings විවෘත කරන්න' : 'Configure Cloud Settings',
+                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                      ),
+                      const SizedBox(width: 6),
+                      const Icon(Icons.arrow_forward_rounded, size: 16),
+                    ],
+                  ),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF059669),
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                    elevation: 0,
+                  ),
+                  onPressed: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(builder: (_) => const CloudSettingsScreen()),
                     );
                   },
                 ),

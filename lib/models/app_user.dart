@@ -4,8 +4,10 @@ class AppUser {
   final String fullName;
   final String phone;
   final String branch;
-  final String accessLevel; // 'Admin', 'Manager', 'Collector', 'Cashier'
+  final String accessLevel; // 'Admin', 'Manager', 'Collector'
   final String assignedLocations; // 'ALL' or comma-separated list e.g. 'Kandy, Matale'
+  final String? managerId; // Assigned Manager's CollectorId for Collectors
+  final String? managerName; // Assigned Manager's Full Name
   final bool isActive;
   final DateTime? createdAt;
 
@@ -17,14 +19,16 @@ class AppUser {
     this.branch = 'Jay Pharma',
     this.accessLevel = 'Collector',
     this.assignedLocations = 'ALL',
+    this.managerId,
+    this.managerName,
     this.isActive = true,
     this.createdAt,
   });
 
   bool get isAdmin => accessLevel.toLowerCase() == 'admin';
-  bool get isManager => accessLevel.toLowerCase() == 'manager' || isAdmin;
+  bool get isSupervisor => (accessLevel.toLowerCase() == 'supervisor' || accessLevel.toLowerCase() == 'manager') && !isAdmin;
+  bool get isManager => isSupervisor || isAdmin;
   bool get isCollector => accessLevel.toLowerCase() == 'collector';
-  bool get isCashier => accessLevel.toLowerCase() == 'cashier';
 
   bool get hasAllLocations {
     final clean = assignedLocations.trim().toUpperCase();
@@ -89,6 +93,8 @@ class AppUser {
     'branch': branch,
     'accessLevel': accessLevel,
     'assignedLocations': assignedLocations,
+    'managerId': managerId,
+    'managerName': managerName,
     'isActive': isActive,
     'createdAt': createdAt?.toIso8601String(),
   };
@@ -102,6 +108,8 @@ class AppUser {
       branch: json['branch']?.toString() ?? 'Jay Pharma',
       accessLevel: json['accessLevel']?.toString() ?? 'Collector',
       assignedLocations: json['assignedLocations']?.toString() ?? 'ALL',
+      managerId: json['managerId']?.toString(),
+      managerName: json['managerName']?.toString(),
       isActive: json['isActive'] == true || json['isActive'] == 1,
       createdAt: json['createdAt'] != null ? DateTime.tryParse(json['createdAt'].toString()) : null,
     );
