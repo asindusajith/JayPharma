@@ -118,9 +118,8 @@ class EscPosReceiptBuilder {
     // Reset standard line spacing
     bytes += [27, 50];
 
-    bytes += generator.text('No. 123, Main Street, Colombo 07', styles: const PosStyles(align: PosAlign.center));
-    bytes += generator.text('Tel: 011 234 5678 | info@jaypharma.lk', styles: const PosStyles(align: PosAlign.center));
-    bytes += generator.text('VAT No: 123456789-7000', styles: const PosStyles(align: PosAlign.center));
+    bytes += generator.text('No 02, Veediya Bandara Lane, Aniwatte, Kandy', styles: const PosStyles(align: PosAlign.center));
+    bytes += generator.text('Tel: 0718693880 | info@jaypharma.lk', styles: const PosStyles(align: PosAlign.center));
     bytes += generator.hr(ch: '-');
 
     // 3. Copy Title & Document Title (Centered, clean)
@@ -141,7 +140,14 @@ class EscPosReceiptBuilder {
       bytes += generator.text('Address         : ${receipt.customerAddress.trim()}');
     }
     bytes += generator.text('Payment         : ${receipt.paymentMethodDisplay.toUpperCase()}');
-    if (receipt.paymentMethod == PaymentMethod.cheque) {
+    if (receipt.groupedReceipts.length > 1) {
+      for (final r in receipt.groupedReceipts) {
+        bytes += generator.text(
+          'Rcpt: ${r.manualReceiptNo} | Chq: ${r.chequeNumber ?? ""} | Rs.${NumberFormat('#,##0.00').format(r.totalAmount)}',
+          styles: const PosStyles(bold: true),
+        );
+      }
+    } else if (receipt.paymentMethod == PaymentMethod.cheque) {
       bytes += generator.text('Cheque No       : ${receipt.chequeNumber ?? ""}');
       if (receipt.chequeDate != null) {
         bytes += generator.text('Chq Date        : ${dateFormat.format(receipt.chequeDate!)}');

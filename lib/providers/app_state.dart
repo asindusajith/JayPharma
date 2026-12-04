@@ -18,6 +18,22 @@ import '../services/bluetooth_printer_service.dart';
 import '../models/app_user.dart';
 import '../models/collector_access_request.dart';
 
+class DraftChequeItem {
+  String bank;
+  String branch;
+  String chequeNumber;
+  DateTime? chequeDate;
+  double amount;
+
+  DraftChequeItem({
+    this.bank = '',
+    this.branch = '',
+    this.chequeNumber = '',
+    this.chequeDate,
+    this.amount = 0.0,
+  });
+}
+
 class AppState extends ChangeNotifier {
   // Realtime Backend API
   String apiBaseUrl = _resolveInitialApiUrl();
@@ -187,6 +203,7 @@ class AppState extends ChangeNotifier {
   String? draftBranch;
   String? draftChequeNumber;
   DateTime? draftChequeDate;
+  final List<DraftChequeItem> draftExtraCheques = [];
   String draftManualReceiptNo = '';
   String draftComments = '';
   List<Invoice> draftInvoices = [];
@@ -964,6 +981,7 @@ class AppState extends ChangeNotifier {
     draftBranch = null;
     draftChequeNumber = null;
     draftChequeDate = null;
+    draftExtraCheques.clear();
     // Suggest next available sequential manual receipt number
     draftManualReceiptNo = _generateSuggestedManualReceiptNo();
     draftComments = '';
@@ -1177,6 +1195,19 @@ class AppState extends ChangeNotifier {
             ? 'චෙක්පත් දිනය තෝරාගැනීම අනිවාර්ය වේ.'
             : 'Cheque date is mandatory for cheque payment.';
       }
+      for (int i = 0; i < draftExtraCheques.length; i++) {
+        final extra = draftExtraCheques[i];
+        final extraDigits = extra.chequeNumber.replaceAll(RegExp(r'\D'), '');
+        if (extraDigits.length != 13) {
+          return 'Cheque #${i + 2}: 13-digit cheque number is required.';
+        }
+        if (extra.chequeDate == null) {
+          return 'Cheque #${i + 2}: Cheque date is required.';
+        }
+        if (extra.amount <= 0) {
+          return 'Cheque #${i + 2}: Amount must be greater than zero.';
+        }
+      }
     }
     if (draftPaymentAmount <= 0) {
       return 'Please enter a valid payment amount greater than zero.';
@@ -1188,6 +1219,16 @@ class AppState extends ChangeNotifier {
       return 'Manual receipt number "$draftManualReceiptNo" has already been used. Numbers must be unique and cannot be reused.';
     }
     return null; // Valid
+  }
+
+  String _incrementReceiptNo(String baseNo, int offset) {
+    if (offset == 0) return baseNo;
+    final m = RegExp(r'^(.*?)(\d+)$').firstMatch(baseNo);
+    if (m == null) return '$baseNo-$offset';
+    final prefix = m.group(1) ?? '';
+    final numStr = m.group(2) ?? '0';
+    final nextNum = (int.tryParse(numStr) ?? 0) + offset;
+    return '$prefix${nextNum.toString().padLeft(numStr.length, '0')}';
   }
 
   bool isReceiptNumberUnique(String receiptNo) {
@@ -1253,6 +1294,163 @@ class AppState extends ChangeNotifier {
         : (draftCustomer?.town.isNotEmpty == true
             ? draftCustomer!.town
             : 'Colombo');
+
+    // Multi-Cheque Batch Mode: 1 combined printed receipt, N separate DB/AppInvoice receipts
+    if (draftPaymentMethod == PaymentMethod.cheque && draftExtraCheques.isNotEmpty) {
+      final extraSum = draftExtraCheques.fold<double>(0.0, (s, c) => s + c.amount);
+      final firstAmt = (draftPaymentAmount - extraSum).clamp(0.0, double.infinity);
+      final cheques = <DraftChequeItem>[
+        DraftChequeItem(
+          bank: draftBank ?? '',
+          branch: effectiveBranch,
+          chequeNumber: draftChequeNumber ?? '',
+          chequeDate: draftChequeDate,
+          amount: firstAmt,
+        ),
+        ...draftExtraCheques,
+      ];
+
+      final selectedInvoices = draftInvoices.where((i) => i.isSelected && i.allocatedAmount > 0).toList();
+      final runningRemaining = <String, double>{
+        for (final inv in selectedInvoices) inv.invoiceNo: inv.outstandingBalance,
+      };
+      final createdReceipts = <Receipt>[];
+
+      for (int cIdx = 0; cIdx < cheques.length; cIdx++) {
+        final chq = cheques[cIdx];
+        final rcptNo = _incrementReceiptNo(draftManualReceiptNo.trim(), cIdx);
+        double remainingChequeAmt = chq.amount;
+        final chqItems = <ReceiptInvoiceItem>[];
+
+        for (int i = 0; i < selectedInvoices.length; i++) {
+          final inv = selectedInvoices[i];
+          final avail = runningRemaining[inv.invoiceNo] ?? 0.0;
+          if (avail <= 0.01 && remainingChequeAmt <= 0.01) continue;
+
+          final settle = remainingChequeAmt >= avail ? avail : remainingChequeAmt;
+          if (settle > 0.001 || (i == selectedInvoices.length - 1 && remainingChequeAmt > 0.01)) {
+            final newRem = (avail - settle).clamp(0.0, double.infinity);
+            runningRemaining[inv.invoiceNo] = newRem;
+            remainingChequeAmt = (remainingChequeAmt - settle).clamp(0.0, double.infinity);
+            final double invExcess = (i == selectedInvoices.length - 1 && remainingChequeAmt > 0.01) ? remainingChequeAmt : 0.0;
+            chqItems.add(ReceiptInvoiceItem(
+              itemIndex: chqItems.length + 1,
+              invoiceNo: inv.invoiceNo,
+              invoiceDate: inv.invoiceDate,
+              invoiceAmount: inv.totalAmount,
+              amountSettled: settle,
+              remainingBalance: newRem,
+              excessAmount: invExcess,
+            ));
+          }
+        }
+
+        final r = Receipt(
+          manualReceiptNo: rcptNo,
+          customerCode: draftCustomer!.code,
+          customerName: draftCustomer!.name,
+          customerAddress: draftCustomer!.address,
+          customerPhone: draftCustomer!.phone,
+          paymentMethod: PaymentMethod.cheque,
+          bank: chq.bank.isNotEmpty ? chq.bank : draftBank,
+          branch: chq.branch.isNotEmpty ? chq.branch : effectiveBranch,
+          chequeNumber: chq.chequeNumber,
+          chequeDate: chq.chequeDate,
+          totalAmount: chq.amount,
+          allocatedInvoices: chqItems,
+          comments: draftComments.trim(),
+          isAdvancePayment: chqItems.isEmpty,
+          collectorId: collectorId,
+          collectorName: collectorName,
+          latitude: effectiveLat,
+          longitude: effectiveLng,
+          locationAddress: effectiveLocationAddress,
+          createdAt: DateTime.now(),
+          syncStatus: SyncStatus.synced,
+        );
+
+        _receipts.insert(0, r);
+        createdReceipts.add(r);
+
+        try {
+          final payload = {
+            'manualReceiptNo': r.manualReceiptNo,
+            'customerCode': r.customerCode,
+            'customerName': r.customerName,
+            'customerAddress': r.customerAddress,
+            'customerPhone': r.customerPhone,
+            'paymentMethod': 'CHEQUE',
+            'bank': r.bank,
+            'branch': r.branch,
+            'chequeNumber': r.chequeNumber,
+            'chequeDate': r.chequeDate?.toIso8601String(),
+            'totalAmount': r.totalAmount,
+            'comments': r.comments,
+            'collectorId': r.collectorId,
+            'collectorName': r.collectorName,
+            'latitude': r.latitude,
+            'longitude': r.longitude,
+            'locationAddress': r.locationAddress,
+            'allocatedInvoices': r.allocatedInvoices.map((e) => e.toJson()).toList(),
+          };
+          await http.post(
+            Uri.parse('$apiBaseUrl/receipts'),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode(payload),
+          ).timeout(const Duration(seconds: 12));
+        } catch (_) {
+          r.syncStatus = SyncStatus.pendingSync;
+        }
+      }
+
+      for (final inv in selectedInvoices) {
+        final originalList = _customerInvoicesMap[draftCustomer!.code] ?? [];
+        final masterInv = originalList.firstWhere((element) => element.invoiceNo == inv.invoiceNo);
+        masterInv.outstandingBalance -= inv.allocatedAmount;
+        if (masterInv.outstandingBalance < 0.01) masterInv.outstandingBalance = 0.0;
+      }
+
+      final combined = Receipt(
+        manualReceiptNo: createdReceipts.first.manualReceiptNo,
+        customerCode: draftCustomer!.code,
+        customerName: draftCustomer!.name,
+        customerAddress: draftCustomer!.address,
+        customerPhone: draftCustomer!.phone,
+        paymentMethod: PaymentMethod.cheque,
+        bank: draftBank,
+        branch: effectiveBranch,
+        chequeNumber: draftChequeNumber,
+        chequeDate: draftChequeDate,
+        totalAmount: draftPaymentAmount,
+        allocatedInvoices: selectedInvoices.asMap().entries.map((e) {
+          final inv = e.value;
+          return ReceiptInvoiceItem(
+            itemIndex: e.key + 1,
+            invoiceNo: inv.invoiceNo,
+            invoiceDate: inv.invoiceDate,
+            invoiceAmount: inv.totalAmount,
+            amountSettled: inv.allocatedAmount,
+            remainingBalance: (inv.outstandingBalance - inv.allocatedAmount).clamp(0.0, double.infinity),
+          );
+        }).toList(),
+        comments: draftComments.trim(),
+        isAdvancePayment: selectedInvoices.isEmpty,
+        collectorId: collectorId,
+        collectorName: collectorName,
+        latitude: effectiveLat,
+        longitude: effectiveLng,
+        locationAddress: effectiveLocationAddress,
+        createdAt: DateTime.now(),
+        syncStatus: createdReceipts.every((r) => r.syncStatus == SyncStatus.synced)
+            ? SyncStatus.synced
+            : SyncStatus.pendingSync,
+        groupedReceipts: createdReceipts,
+      );
+
+      draftExtraCheques.clear();
+      notifyListeners();
+      return combined;
+    }
 
     // Prepare allocated invoice items
     final selectedInvoices = draftInvoices.where((i) => i.isSelected && i.allocatedAmount > 0).toList();
@@ -1472,7 +1670,7 @@ class AppState extends ChangeNotifier {
 
   // Check if Day-End was previously finalized or if today is a New Day requiring OTP
   Future<void> checkDayEndStatus({bool forceServer = false}) async {
-    if (currentUser.isAdmin || currentUser.isSupervisor) {
+    if (currentUser.isAdmin) {
       isDayEndFinalized = false;
       dayEndFinalizedAt = null;
       dayStartLockReason = null;

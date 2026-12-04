@@ -917,19 +917,39 @@ app.MapGet("/api/customers/{code}/invoices", async (string code) =>
                     i.Date DESC";
         }
 
+        // Lookup actual DeliveryDate from DeliveryAssignments (Truck Sheet) so invoice age = delivery age
+        var deliveryDatesByInv = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+        using (var delConn = new SqlConnection(connectionString))
+        {
+            await delConn.OpenAsync();
+            using var delCmd = delConn.CreateCommand();
+            delCmd.CommandText = "SELECT InvoiceNo, MAX(DeliveryDate) AS DeliveryDate FROM DeliveryAssignments GROUP BY InvoiceNo";
+            using var delReader = await delCmd.ExecuteReaderAsync();
+            while (await delReader.ReadAsync())
+            {
+                var dInv = delReader["InvoiceNo"]?.ToString()?.Trim();
+                if (!string.IsNullOrEmpty(dInv) && delReader["DeliveryDate"] != DBNull.Value)
+                {
+                    deliveryDatesByInv[dInv] = Convert.ToDateTime(delReader["DeliveryDate"]);
+                }
+            }
+        }
+
         var list = new List<object>();
         using var reader = await cmd.ExecuteReaderAsync();
         while (await reader.ReadAsync())
         {
+            var invNoStr = reader["InvNo"].ToString()?.Trim() ?? "";
             var invDate = Convert.ToDateTime(reader["Date"]);
-            var ageDays = (DateTime.Now.Date - invDate.Date).Days;
+            var delDate = deliveryDatesByInv.TryGetValue(invNoStr, out var foundDelDate) ? foundDelDate : invDate;
+            var ageDays = (DateTime.Now.Date - delDate.Date).Days;
 
             list.Add(new
             {
-                invoiceNo = reader["InvNo"].ToString(),
+                invoiceNo = invNoStr,
                 customerCode = code,
                 invoiceDate = invDate.ToString("yyyy-MM-dd"),
-                deliveryDate = invDate.ToString("yyyy-MM-dd"),
+                deliveryDate = delDate.ToString("yyyy-MM-dd"),
                 deliveryAgeDays = ageDays,
                 totalAmount = Convert.ToDouble(reader["InVal"]),
                 setAmt = Convert.ToDouble(reader["SetAmt"]),

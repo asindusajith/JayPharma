@@ -225,7 +225,7 @@ class _ThermalReceiptViewState extends State<ThermalReceiptView> {
               ),
               const SizedBox(height: 2),
               Text(
-                'No. 123, Main Street, Colombo 07, Sri Lanka\nTel: 011 234 5678 | Email: info@jaypharma.lk\nVAT No: 123456789-7000',
+                'No 02, Veediya Bandara Lane, Aniwatte, Kandy\nTel: 0718693880 | Email: info@jaypharma.lk',
                 textAlign: TextAlign.center,
                 style: GoogleFonts.inter(
                   fontSize: 8.5,
@@ -345,10 +345,25 @@ class _ThermalReceiptViewState extends State<ThermalReceiptView> {
               color: const Color(0xFFF1F5F9),
               borderRadius: BorderRadius.circular(6),
             ),
-            child: Text(
-              'Cheque: #${receipt.chequeNumber ?? ""} | ${receipt.bank ?? ""} (${receipt.branch ?? ""}) | Date: ${receipt.chequeDate != null ? dateFormat.format(receipt.chequeDate!) : ""}',
-              style: GoogleFonts.inter(fontSize: 9, color: const Color(0xFF334155)),
-            ),
+            child: receipt.groupedReceipts.length > 1
+                ? Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: receipt.groupedReceipts
+                        .map(
+                          (r) => Padding(
+                            padding: const EdgeInsets.only(bottom: 2),
+                            child: Text(
+                              'Rcpt: ${r.manualReceiptNo} | Chq: #${r.chequeNumber ?? ""} | Rs. ${NumberFormat('#,##0.00').format(r.totalAmount)}${r.chequeDate != null ? ' | ${dateFormat.format(r.chequeDate!)}' : ''}',
+                              style: GoogleFonts.inter(fontSize: 9, fontWeight: FontWeight.bold, color: const Color(0xFF0F172A)),
+                            ),
+                          ),
+                        )
+                        .toList(),
+                  )
+                : Text(
+                    'Cheque: #${receipt.chequeNumber ?? ""} | ${receipt.bank ?? ""} (${receipt.branch ?? ""}) | Date: ${receipt.chequeDate != null ? dateFormat.format(receipt.chequeDate!) : ""}',
+                    style: GoogleFonts.inter(fontSize: 9, color: const Color(0xFF334155)),
+                  ),
           ),
         ],
 

@@ -534,6 +534,8 @@ class _PaymentDetailsScreenState extends State<PaymentDetailsScreen> {
                                 ],
                               ),
                               const SizedBox(height: 10),
+                              if (appState.draftPaymentMethod == PaymentMethod.cheque)
+                                _buildExtraChequesSection(appState, dateFormat),
 
                               const SizedBox(height: 16),
                               const Divider(),
@@ -1842,5 +1844,151 @@ class _PaymentDetailsScreenState extends State<PaymentDetailsScreen> {
         );
       }
     }
+  }
+
+  Widget _buildExtraChequesSection(AppState appState, DateFormat dateFormat) {
+    final queued = appState.draftExtraCheques;
+    final queuedTotal = queued.fold<double>(0.0, (s, c) => s + c.amount);
+    final currentAmt = (appState.draftPaymentAmount - queuedTotal).clamp(0.0, double.infinity);
+
+    return Container(
+      margin: const EdgeInsets.only(top: 6),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF8FAFC),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: const Color(0xFFE2E8F0)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Expanded(
+                child: Text(
+                  queued.isEmpty
+                      ? 'Multiple Cheques (Optional)'
+                      : 'Queued Cheques (${queued.length}) + Current',
+                  style: GoogleFonts.inter(fontSize: 12.5, fontWeight: FontWeight.bold, color: AppTheme.textDark),
+                ),
+              ),
+              TextButton.icon(
+                onPressed: () => _queueCurrentChequeAndResetForm(appState, currentAmt),
+                icon: const Icon(Icons.add_circle_outline, size: 16),
+                label: const Text('Add Another Cheque', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+              ),
+            ],
+          ),
+          if (queued.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            ...queued.asMap().entries.map((entry) {
+              final idx = entry.key;
+              final c = entry.value;
+              return Container(
+                margin: const EdgeInsets.only(bottom: 6),
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: const Color(0xFFE2E8F0)),
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Cheque #${idx + 1}: ${c.chequeNumber}',
+                            style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w600),
+                          ),
+                          Text(
+                            'Rs. ${NumberFormat('#,##0.00').format(c.amount)} • ${c.chequeDate != null ? dateFormat.format(c.chequeDate!) : ''}',
+                            style: GoogleFonts.inter(fontSize: 11, color: AppTheme.textMuted),
+                          ),
+                        ],
+                      ),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.delete_outline, size: 18, color: AppTheme.dangerRed),
+                      onPressed: () {
+                        setState(() {
+                          final removed = appState.draftExtraCheques.removeAt(idx);
+                          final newTotal = (appState.draftPaymentAmount - removed.amount).clamp(0.0, double.infinity);
+                          _amountController.text = newTotal > 0 ? newTotal.toStringAsFixed(2) : '';
+                          appState.setDraftPaymentAmount(newTotal);
+                        });
+                      },
+                    ),
+                  ],
+                ),
+              );
+            }),
+            Text(
+              'Queued: Rs. ${NumberFormat('#,##0.00').format(queuedTotal)}  |  Current Form: Rs. ${NumberFormat('#,##0.00').format(currentAmt)}',
+              style: GoogleFonts.inter(fontSize: 11, fontWeight: FontWeight.w600, color: AppTheme.primaryBlue),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  void _queueCurrentChequeAndResetForm(AppState appState, double currentAmt) {
+    final digits = _chequeNoController.text.replaceAll(RegExp(r'\D'), '');
+    if (digits.length != 13) {
+      _showChequeNumberRequiredDialog(action: 'adding another cheque');
+      return;
+    }
+    if (appState.draftChequeDate == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          backgroundColor: AppTheme.dangerRed,
+          content: Text('Please select the Cheque Date before adding another cheque.'),
+        ),
+      );
+      return;
+    }
+    if (currentAmt <= 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          backgroundColor: AppTheme.dangerRed,
+          content: Text('Please enter the Cheque Amount before adding another cheque.'),
+        ),
+      );
+      return;
+    }
+
+    setState(() {
+      appState.draftExtraCheques.add(
+        DraftChequeItem(
+          bank: appState.draftBank ?? '',
+          branch: appState.draftBranch ?? '',
+          chequeNumber: _chequeNoController.text.trim(),
+          chequeDate: appState.draftChequeDate,
+          amount: currentAmt,
+        ),
+      );
+
+      // Clear normal Cheque form for the next cheque entry
+      _chequeNoController.clear();
+      appState.setDraftChequeDetails(
+        bank: null,
+        branch: null,
+        chequeNumber: null,
+        chequeDate: null,
+      );
+      final queuedTotal = appState.draftExtraCheques.fold<double>(0.0, (s, c) => s + c.amount);
+      _amountController.clear();
+      appState.setDraftPaymentAmount(queuedTotal);
+    });
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        backgroundColor: AppTheme.successGreen,
+        content: Text('Cheque #${appState.draftExtraCheques.length} queued. Enter next cheque details above.'),
+      ),
+    );
   }
 }

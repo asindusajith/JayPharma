@@ -114,18 +114,14 @@ class ReceiptPrinterService {
                 ),
                 pw.SizedBox(height: 2),
                 pw.Text(
-                  'No. 123, Main Street, Colombo 07, Sri Lanka',
+                  'No 02, Veediya Bandara Lane, Aniwatte, Kandy',
                   style: const pw.TextStyle(fontSize: 8),
                   textAlign: pw.TextAlign.center,
                 ),
                 pw.Text(
-                  'Tel: 011 234 5678 | Email: info@jaypharma.lk',
+                  'Tel: 0718693880 | Email: info@jaypharma.lk',
                   style: const pw.TextStyle(fontSize: 8),
                   textAlign: pw.TextAlign.center,
-                ),
-                pw.Text(
-                  'VAT No: 123456789-7000',
-                  style: const pw.TextStyle(fontSize: 8),
                 ),
               ],
             ),
@@ -220,7 +216,15 @@ class ReceiptPrinterService {
             ],
           ),
 
-          if (receipt.paymentMethod == PaymentMethod.cheque) ...[
+          if (receipt.groupedReceipts.length > 1) ...[
+            pw.SizedBox(height: 3),
+            ...receipt.groupedReceipts.map(
+              (r) => pw.Text(
+                'Rcpt: ${r.manualReceiptNo} | Chq: #${r.chequeNumber ?? ""} | Rs. ${currencyFormat.format(r.totalAmount)}${r.chequeDate != null ? ' | ${dateFormat.format(r.chequeDate!)}' : ''}',
+                style: pw.TextStyle(fontSize: 7.5, fontWeight: pw.FontWeight.bold, color: PdfColors.grey900),
+              ),
+            ),
+          ] else if (receipt.paymentMethod == PaymentMethod.cheque) ...[
             pw.SizedBox(height: 3),
             pw.Text(
               'Cheque: #${receipt.chequeNumber ?? ""} | ${receipt.bank ?? ""} (${receipt.branch ?? ""}) | Date: ${receipt.chequeDate != null ? dateFormat.format(receipt.chequeDate!) : ""}',
@@ -629,12 +633,12 @@ class ReceiptPrinterService {
                       ),
                       pw.SizedBox(height: 2),
                       pw.Text(
-                        'No. 123, Main Street, Colombo 07, Sri Lanka',
+                        'No 02, Veediya Bandara Lane, Aniwatte, Kandy',
                         style: const pw.TextStyle(fontSize: 8),
                         textAlign: pw.TextAlign.center,
                       ),
                       pw.Text(
-                        'Tel: 011 234 5678 | Email: info@jaypharma.lk',
+                        'Tel: 0718693880 | Email: info@jaypharma.lk',
                         style: const pw.TextStyle(fontSize: 8),
                         textAlign: pw.TextAlign.center,
                       ),

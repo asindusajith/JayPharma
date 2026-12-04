@@ -96,6 +96,7 @@ class Receipt {
   int reprintCount;
   List<ReprintRecord> reprintHistory;
   SyncStatus syncStatus;
+  final List<Receipt> groupedReceipts;
 
   Receipt({
     required this.manualReceiptNo,
@@ -122,6 +123,7 @@ class Receipt {
     this.reprintCount = 0,
     List<ReprintRecord>? reprintHistory,
     this.syncStatus = SyncStatus.synced,
+    this.groupedReceipts = const [],
   }) : reprintHistory = reprintHistory ?? [];
 
   String get paymentMethodDisplay => paymentMethod == PaymentMethod.cash ? 'Cash' : 'Cheque';

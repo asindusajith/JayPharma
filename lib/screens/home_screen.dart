@@ -37,7 +37,7 @@ class _HomeScreenState extends State<HomeScreen> {
       if (!appState.isAdmin && !appState.isSupervisor && !appState.isGpsOnline) {
         appState.requestAndConnectGps();
       }
-      if (!appState.isAdmin && !appState.isSupervisor) {
+      if (!appState.isAdmin) {
         appState.checkDayEndStatus();
       } else {
         appState.startManagerAccessPolling();
