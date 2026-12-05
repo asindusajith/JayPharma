@@ -375,37 +375,16 @@ class _DeliveryInvoiceScanScreenState extends State<DeliveryInvoiceScanScreen> {
                               ),
                             ),
                           )
-                        : Stack(
-                            fit: StackFit.expand,
-                            children: [
-                              Center(child: CameraPreview(_cameraController!)),
-                              IgnorePointer(
-                                child: Container(
-                                  margin: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
-                                  decoration: BoxDecoration(
-                                    borderRadius: BorderRadius.circular(14),
-                                    border: Border.all(color: const Color(0xFF38BDF8), width: 2),
-                                  ),
-                                  child: Align(
-                                    alignment: Alignment.topCenter,
-                                    child: Container(
-                                      margin: const EdgeInsets.only(top: 10),
-                                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
-                                      decoration: BoxDecoration(
-                                        color: Colors.black54,
-                                        borderRadius: BorderRadius.circular(20),
-                                      ),
-                                      child: Text(
-                                        isSi
-                                            ? 'අත්සන් කළ ඉන්වොයිසිය රාමුව තුළ පැහැදිලිව තබන්න'
-                                            : 'Place signed & stamped invoice inside frame',
-                                        style: GoogleFonts.inter(fontSize: 11, color: Colors.white),
-                                      ),
-                                    ),
-                                  ),
-                                ),
+                        : SizedBox.expand(
+                            child: FittedBox(
+                              fit: BoxFit.cover,
+                              clipBehavior: Clip.hardEdge,
+                              child: SizedBox(
+                                width: _cameraController!.value.previewSize?.height ?? 720,
+                                height: _cameraController!.value.previewSize?.width ?? 1280,
+                                child: CameraPreview(_cameraController!),
                               ),
-                            ],
+                            ),
                           ),
               ),
               Container(

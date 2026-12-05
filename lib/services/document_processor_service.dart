@@ -193,7 +193,13 @@ class DocumentProcessorService {
       }
 
       final coverage = paperPixels / (w * h);
-      if (coverage < 0.18 || (br.dx - tl.dx).abs() < 0.25 || (br.dy - tl.dy).abs() < 0.25) {
+      if (coverage < 0.22 ||
+          (br.dx - tl.dx).abs() < 0.30 ||
+          (br.dy - tl.dy).abs() < 0.30 ||
+          (tl.dy - tr.dy).abs() > 0.22 ||
+          (bl.dy - br.dy).abs() > 0.22 ||
+          (tl.dx - bl.dx).abs() > 0.22 ||
+          (tr.dx - br.dx).abs() > 0.22) {
         return defaultCorners;
       }
 
