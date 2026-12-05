@@ -375,7 +375,14 @@ class _DeliveryInvoiceScanScreenState extends State<DeliveryInvoiceScanScreen> {
                               ),
                             ),
                           )
-                        : Center(child: CameraPreview(_cameraController!)),
+                        : Center(
+                            child: AspectRatio(
+                              aspectRatio: _cameraController!.value.aspectRatio > 0
+                                  ? _cameraController!.value.aspectRatio
+                                  : (3 / 4),
+                              child: CameraPreview(_cameraController!),
+                            ),
+                          ),
               ),
               Container(
                 color: const Color(0xFF0F172A),
