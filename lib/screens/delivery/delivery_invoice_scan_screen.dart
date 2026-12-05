@@ -91,7 +91,12 @@ class _DeliveryInvoiceScanScreenState extends State<DeliveryInvoiceScanScreen> {
     super.dispose();
   }
 
-  Future<void> _processAndVerifyPage(Uint8List rawBytes, {bool append = true, int replaceIdx = -1}) async {
+  Future<void> _processAndVerifyPage(
+    Uint8List rawBytes, {
+    bool append = true,
+    int replaceIdx = -1,
+    List<Offset>? customCorners,
+  }) async {
     setState(() {
       _isProcessing = true;
       _showCameraView = false;
@@ -100,6 +105,7 @@ class _DeliveryInvoiceScanScreenState extends State<DeliveryInvoiceScanScreen> {
     try {
       final processed = await DocumentProcessorService.processScannedPage(
         rawBytes,
+        customCorners: customCorners,
         quarterTurns: _quarterTurns,
         enhanceReadability: _enhanceReadability,
       );
@@ -184,7 +190,14 @@ class _DeliveryInvoiceScanScreenState extends State<DeliveryInvoiceScanScreen> {
       final file = await _cameraController!.takePicture();
       final bytes = await file.readAsBytes();
       if (mounted) {
-        await _processAndVerifyPage(bytes, append: true);
+        final cropResult = await Navigator.push<_CropResult>(
+          context,
+          MaterialPageRoute(builder: (_) => _InteractiveCropScreen(rawBytes: bytes)),
+        );
+        if (cropResult != null && mounted) {
+          _quarterTurns = cropResult.quarterTurns;
+          await _processAndVerifyPage(bytes, append: true, customCorners: cropResult.corners);
+        }
       }
     } catch (e) {
       if (mounted) {
@@ -204,7 +217,14 @@ class _DeliveryInvoiceScanScreenState extends State<DeliveryInvoiceScanScreen> {
       if (file == null) return;
       final bytes = await file.readAsBytes();
       if (mounted) {
-        await _processAndVerifyPage(bytes, append: true);
+        final cropResult = await Navigator.push<_CropResult>(
+          context,
+          MaterialPageRoute(builder: (_) => _InteractiveCropScreen(rawBytes: bytes)),
+        );
+        if (cropResult != null && mounted) {
+          _quarterTurns = cropResult.quarterTurns;
+          await _processAndVerifyPage(bytes, append: true, customCorners: cropResult.corners);
+        }
       }
     } catch (e) {
       if (mounted) {
@@ -749,4 +769,170 @@ class _DeliveryInvoiceScanScreenState extends State<DeliveryInvoiceScanScreen> {
       ),
     );
   }
+}
+
+class _CropResult {
+  final List<Offset> corners;
+  final int quarterTurns;
+  const _CropResult(this.corners, this.quarterTurns);
+}
+
+class _InteractiveCropScreen extends StatefulWidget {
+  final Uint8List rawBytes;
+  const _InteractiveCropScreen({required this.rawBytes});
+
+  @override
+  State<_InteractiveCropScreen> createState() => _InteractiveCropScreenState();
+}
+
+class _InteractiveCropScreenState extends State<_InteractiveCropScreen> {
+  List<Offset> _corners = [
+    const Offset(0.08, 0.12),
+    const Offset(0.92, 0.12),
+    const Offset(0.92, 0.88),
+    const Offset(0.08, 0.88),
+  ];
+  int _quarterTurns = 0;
+  int? _draggingIndex;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: Colors.black,
+      appBar: AppBar(
+        backgroundColor: const Color(0xFF0F172A),
+        foregroundColor: Colors.white,
+        title: Text('Crop & Align', style: GoogleFonts.inter(fontSize: 16, fontWeight: FontWeight.bold)),
+        actions: [
+          TextButton(
+            onPressed: () {
+              setState(() {
+                _corners = const [
+                  Offset(0.02, 0.02),
+                  Offset(0.98, 0.02),
+                  Offset(0.98, 0.98),
+                  Offset(0.02, 0.98),
+                ];
+              });
+            },
+            child: const Text('All', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+          ),
+        ],
+      ),
+      body: Column(
+        children: [
+          Expanded(
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final w = constraints.maxWidth;
+                final h = constraints.maxHeight;
+                return GestureDetector(
+                  onPanStart: (details) {
+                    final pos = details.localPosition;
+                    int? bestIdx;
+                    double bestDist = 48.0;
+                    for (int i = 0; i < 4; i++) {
+                      final pt = Offset(_corners[i].dx * w, _corners[i].dy * h);
+                      final d = (pt - pos).distance;
+                      if (d < bestDist) {
+                        bestDist = d;
+                        bestIdx = i;
+                      }
+                    }
+                    setState(() => _draggingIndex = bestIdx);
+                  },
+                  onPanUpdate: (details) {
+                    if (_draggingIndex == null) return;
+                    final nx = (details.localPosition.dx / w).clamp(0.02, 0.98);
+                    final ny = (details.localPosition.dy / h).clamp(0.02, 0.98);
+                    setState(() {
+                      _corners[_draggingIndex!] = Offset(nx, ny);
+                    });
+                  },
+                  onPanEnd: (_) => setState(() => _draggingIndex = null),
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      RotatedBox(
+                        quarterTurns: _quarterTurns,
+                        child: Image.memory(widget.rawBytes, fit: BoxFit.contain),
+                      ),
+                      CustomPaint(
+                        painter: _CropOverlayPainter(_corners),
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
+          ),
+          Container(
+            color: const Color(0xFF0F172A),
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                TextButton.icon(
+                  onPressed: () => setState(() => _quarterTurns = (_quarterTurns + 3) % 4),
+                  icon: const Icon(Icons.rotate_left, color: Colors.white),
+                  label: const Text('Left', style: TextStyle(color: Colors.white)),
+                ),
+                TextButton.icon(
+                  onPressed: () => setState(() => _quarterTurns = (_quarterTurns + 1) % 4),
+                  icon: const Icon(Icons.rotate_right, color: Colors.white),
+                  label: const Text('Right', style: TextStyle(color: Colors.white)),
+                ),
+                ElevatedButton.icon(
+                  onPressed: () => Navigator.pop(context, _CropResult(_corners, _quarterTurns)),
+                  icon: const Icon(Icons.arrow_forward),
+                  label: const Text('Next'),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF10B981),
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _CropOverlayPainter extends CustomPainter {
+  final List<Offset> corners;
+  _CropOverlayPainter(this.corners);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final pts = corners.map((c) => Offset(c.dx * size.width, c.dy * size.height)).toList();
+    final linePaint = Paint()
+      ..color = const Color(0xFF10B981)
+      ..strokeWidth = 2.5
+      ..style = PaintingStyle.stroke;
+
+    final path = Path()
+      ..moveTo(pts[0].dx, pts[0].dy)
+      ..lineTo(pts[1].dx, pts[1].dy)
+      ..lineTo(pts[2].dx, pts[2].dy)
+      ..lineTo(pts[3].dx, pts[3].dy)
+      ..close();
+    canvas.drawPath(path, linePaint);
+
+    final handlePaint = Paint()..color = const Color(0xFF10B981);
+    final borderPaint = Paint()
+      ..color = Colors.white
+      ..strokeWidth = 2
+      ..style = PaintingStyle.stroke;
+
+    for (final pt in pts) {
+      canvas.drawCircle(pt, 10, handlePaint);
+      canvas.drawCircle(pt, 10, borderPaint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _CropOverlayPainter oldDelegate) => true;
 }
