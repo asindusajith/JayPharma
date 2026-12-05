@@ -377,8 +377,7 @@ class _DeliveryInvoiceScanScreenState extends State<DeliveryInvoiceScanScreen> {
                           )
                         : SizedBox.expand(
                             child: FittedBox(
-                              fit: BoxFit.cover,
-                              clipBehavior: Clip.hardEdge,
+                              fit: BoxFit.contain,
                               child: SizedBox(
                                 width: _cameraController!.value.previewSize?.height ?? 720,
                                 height: _cameraController!.value.previewSize?.width ?? 1280,
