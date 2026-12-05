@@ -484,8 +484,11 @@ class _PaymentDetailsScreenState extends State<PaymentDetailsScreen> {
                                     readOnly: !isChequeComplete,
                                     keyboardType: const TextInputType.numberWithOptions(decimal: true),
                                     onChanged: (val) {
-                                      final amount = double.tryParse(val.replaceAll(',', '')) ?? 0.0;
-                                      appState.setDraftPaymentAmount(amount);
+                                      final typedAmt = double.tryParse(val.replaceAll(',', '')) ?? 0.0;
+                                      final queuedTotal = appState.draftPaymentMethod == PaymentMethod.cheque
+                                          ? appState.draftExtraCheques.fold<double>(0.0, (s, c) => s + c.amount)
+                                          : 0.0;
+                                      appState.setDraftPaymentAmount(queuedTotal + typedAmt);
                                     },
                                     style: GoogleFonts.outfit(
                                       fontSize: 22,
