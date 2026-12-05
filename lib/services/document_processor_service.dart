@@ -368,17 +368,17 @@ class DocumentProcessorService {
         double ng = (p.g / bgG) * 252.0;
         double nb = (p.b / bgB) * 252.0;
 
-        // Soft paper background whitening for very light pixels (>= 218) while keeping ink strokes intact
+        // CamScanner-style "Magic Color": pure white paper background (> 205) + crisp ink/stamps
         final avg = (nr + ng + nb) / 3.0;
-        if (avg > 218) {
-          nr = 248 + (nr - 248) * 0.25;
-          ng = 248 + (ng - 248) * 0.25;
-          nb = 248 + (nb - 248) * 0.25;
+        if (avg > 205) {
+          nr = 255;
+          ng = 255;
+          nb = 255;
         } else {
-          // Slight ink crispness boost (keeps color stamps & blue ink!)
-          nr = (nr - 128) * 1.18 + 128;
-          ng = (ng - 128) * 1.18 + 128;
-          nb = (nb - 128) * 1.18 + 128;
+          // Crisp ink/stamp contrast boost while preserving original colors & signatures
+          nr = ((nr - 128) * 1.42 + 118).clamp(0, 255);
+          ng = ((ng - 128) * 1.42 + 118).clamp(0, 255);
+          nb = ((nb - 128) * 1.42 + 118).clamp(0, 255);
         }
 
         out.setPixelRgb(
