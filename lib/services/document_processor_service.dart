@@ -195,15 +195,21 @@ class DocumentProcessorService {
       final coverage = paperPixels / (w * h);
       if (coverage < 0.22 ||
           (br.dx - tl.dx).abs() < 0.30 ||
-          (br.dy - tl.dy).abs() < 0.30 ||
-          (tl.dy - tr.dy).abs() > 0.22 ||
-          (bl.dy - br.dy).abs() > 0.22 ||
-          (tl.dx - bl.dx).abs() > 0.22 ||
-          (tr.dx - br.dx).abs() > 0.22) {
+          (br.dy - tl.dy).abs() < 0.30) {
         return defaultCorners;
       }
 
-      return [tl, tr, br, bl];
+      // Axis-aligned bounding crop: removes background without ever tilting/skewing the page
+      final minX = math.min(tl.dx, bl.dx).clamp(0.0, 0.45);
+      final maxX = math.max(tr.dx, br.dx).clamp(0.55, 1.0);
+      final minY = math.min(tl.dy, tr.dy).clamp(0.0, 0.45);
+      final maxY = math.max(bl.dy, br.dy).clamp(0.55, 1.0);
+      return [
+        Offset(minX, minY),
+        Offset(maxX, minY),
+        Offset(maxX, maxY),
+        Offset(minX, maxY),
+      ];
     } catch (_) {
       return defaultCorners;
     }

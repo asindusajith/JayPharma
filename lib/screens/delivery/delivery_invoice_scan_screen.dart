@@ -375,16 +375,7 @@ class _DeliveryInvoiceScanScreenState extends State<DeliveryInvoiceScanScreen> {
                               ),
                             ),
                           )
-                        : SizedBox.expand(
-                            child: FittedBox(
-                              fit: BoxFit.contain,
-                              child: SizedBox(
-                                width: _cameraController!.value.previewSize?.height ?? 720,
-                                height: _cameraController!.value.previewSize?.width ?? 1280,
-                                child: CameraPreview(_cameraController!),
-                              ),
-                            ),
-                          ),
+                        : Center(child: CameraPreview(_cameraController!)),
               ),
               Container(
                 color: const Color(0xFF0F172A),
