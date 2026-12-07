@@ -606,14 +606,15 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  // Delete / Toggle User Status with mandatory Admin OTP Verification
-  Future<void> toggleUserStatus(String colId, {required String otp}) async {
+  // Delete / Toggle User Status (Admin only, no OTP required)
+  Future<void> toggleUserStatus(String colId, {String otp = ''}) async {
     if (!isAdmin) {
       throw Exception('Unauthorized: Only Admin accounts can delete or deactivate users.');
     }
     try {
+      final otpQuery = otp.trim().isNotEmpty ? '?otp=${Uri.encodeComponent(otp.trim())}' : '';
       final response = await http.delete(
-        Uri.parse('$apiBaseUrl/users/$colId?otp=${Uri.encodeComponent(otp.trim())}'),
+        Uri.parse('$apiBaseUrl/users/$colId$otpQuery'),
       ).timeout(const Duration(seconds: 6));
       if (response.statusCode == 200) {
         // Audit log
@@ -623,13 +624,13 @@ class AppState extends ChangeNotifier {
           referenceNo: colId,
           collectorId: collectorId,
           collectorName: collectorName,
-          details: 'Admin verified with OTP to update status for user: $colId',
+          details: 'Admin updated status for user: $colId',
           timestamp: DateTime.now(),
         ));
         await fetchAllUsers();
       } else {
         final data = jsonDecode(response.body);
-        throw Exception(data['error'] ?? 'Admin OTP verification failed.');
+        throw Exception(data['error'] ?? 'Failed to update user status.');
       }
     } catch (e) {
       debugPrint('[Toggle User Error]: $e');
@@ -1172,7 +1173,7 @@ class AppState extends ChangeNotifier {
 
   // Validation before proceeding to Review Screen (Step 3)
   String? validateDraftPayment() {
-    if (!isAdmin && isDayEndFinalized) {
+    if (!isAdmin && !isSupervisor && isDayEndFinalized) {
       return 'Day-end process has been completed for today. No further payments can be recorded.';
     }
     if (draftCustomer == null) {
@@ -1670,7 +1671,7 @@ class AppState extends ChangeNotifier {
 
   // Check if Day-End was previously finalized or if today is a New Day requiring OTP
   Future<void> checkDayEndStatus({bool forceServer = false}) async {
-    if (currentUser.isAdmin) {
+    if (currentUser.isAdmin || currentUser.isSupervisor) {
       isDayEndFinalized = false;
       dayEndFinalizedAt = null;
       dayStartLockReason = null;

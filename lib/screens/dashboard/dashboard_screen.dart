@@ -283,6 +283,21 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                         '${DateFormat('hh:mm a').format(req.createdAt)} • ${isSi ? 'දින ආරම්භය Unlock කරන්න' : 'Day Start Unlock Request'}',
                                         style: GoogleFonts.inter(fontSize: 10.5, color: AppTheme.textMuted),
                                       ),
+                                      if (appState.isAdmin && (req.managerName != null || req.managerId != null))
+                                        Padding(
+                                          padding: const EdgeInsets.only(top: 2),
+                                          child: Text(
+                                            isSi
+                                                ? 'Supervisor: ${req.managerName ?? req.managerId} • තවම අනුමත කර නැත'
+                                                : 'Supervisor: ${req.managerName ?? req.managerId} • Pending Supervisor Approval',
+                                            style: GoogleFonts.inter(
+                                              fontSize: 10,
+                                              fontWeight: FontWeight.w600,
+                                              color: const Color(0xFFD97706),
+                                            ),
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
+                                        ),
                                     ],
                                   ),
                                 ),

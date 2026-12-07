@@ -671,13 +671,85 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
       return;
     }
 
-    // 2. Admin account authorized -> prompt for Admin OTP Verification
+    // 2. Admin account authorized -> confirm directly without OTP
+    final isDeactivating = user.isActive;
     showDialog(
       context: context,
-      barrierDismissible: false,
-      builder: (ctx) => _AdminOtpVerificationDialog(
-        user: user,
-        appState: appState,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: Row(
+          children: [
+            Icon(
+              isDeactivating ? Icons.person_off_rounded : Icons.person_add_alt_1_rounded,
+              color: isDeactivating ? const Color(0xFFDC2626) : const Color(0xFF16A34A),
+              size: 24,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                isDeactivating
+                    ? (isSi ? 'පරිශීලකයා අක්‍රිය කරන්නද?' : 'Deactivate User?')
+                    : (isSi ? 'පරිශීලකයා සක්‍රිය කරන්නද?' : 'Activate User?'),
+                style: GoogleFonts.inter(fontSize: 15, fontWeight: FontWeight.bold, color: AppTheme.textDark),
+              ),
+            ),
+          ],
+        ),
+        content: Text(
+          isDeactivating
+              ? (isSi
+                  ? '${user.fullName} (${user.collectorId}) ගිණුම අක්‍රිය කිරීමට අවශ්‍ය බව තහවුරු කරන්න.'
+                  : 'Confirm deactivating ${user.fullName} (${user.collectorId}).')
+              : (isSi
+                  ? '${user.fullName} (${user.collectorId}) ගිණුම නැවත සක්‍රිය කිරීමට අවශ්‍ය බව තහවුරු කරන්න.'
+                  : 'Confirm activating ${user.fullName} (${user.collectorId}).'),
+          style: GoogleFonts.inter(fontSize: 13, color: AppTheme.textMuted, height: 1.4),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: Text(isSi ? 'අවලංගු කරන්න' : 'Cancel'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: isDeactivating ? const Color(0xFFDC2626) : const Color(0xFF16A34A),
+              foregroundColor: Colors.white,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+            ),
+            onPressed: () async {
+              Navigator.pop(ctx);
+              try {
+                await appState.toggleUserStatus(user.collectorId);
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(
+                        isSi
+                            ? 'පරිශීලක තත්ත්වය සාර්ථකව වෙනස් කරන ලදී!'
+                            : 'User status successfully updated!',
+                      ),
+                      backgroundColor: const Color(0xFF16A34A),
+                    ),
+                  );
+                }
+              } catch (e) {
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(e.toString().replaceAll('Exception: ', '')),
+                      backgroundColor: const Color(0xFFDC2626),
+                    ),
+                  );
+                }
+              }
+            },
+            child: Text(
+              isDeactivating
+                  ? (isSi ? 'අක්‍රිය කරන්න' : 'Deactivate')
+                  : (isSi ? 'සක්‍රිය කරන්න' : 'Activate'),
+            ),
+          ),
+        ],
       ),
     );
   }

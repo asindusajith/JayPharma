@@ -479,6 +479,21 @@ class _HomeScreenState extends State<HomeScreen> {
                                         '${DateFormat('hh:mm a').format(req.createdAt)} • ${isSi ? 'අනුමැතිය ඉල්ලා ඇත' : 'Requested Unlock'}',
                                         style: GoogleFonts.inter(fontSize: 10.5, color: AppTheme.textMuted),
                                       ),
+                                      if (appState.isAdmin && (req.managerName != null || req.managerId != null))
+                                        Padding(
+                                          padding: const EdgeInsets.only(top: 2),
+                                          child: Text(
+                                            isSi
+                                                ? 'Supervisor: ${req.managerName ?? req.managerId} • තවම අනුමත කර නැත'
+                                                : 'Supervisor: ${req.managerName ?? req.managerId} • Pending Supervisor Approval',
+                                            style: GoogleFonts.inter(
+                                              fontSize: 10,
+                                              fontWeight: FontWeight.w600,
+                                              color: const Color(0xFFD97706),
+                                            ),
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
+                                        ),
                                     ],
                                   ),
                                 ),
@@ -533,7 +548,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 ],
 
                 // Day-End Lock Warning Banner (Section 3 Requirement - Hidden for Admin)
-                if (!appState.isAdmin && appState.isDayEndFinalized) ...[
+                if (!appState.isAdmin && !appState.isSupervisor && appState.isDayEndFinalized) ...[
                   Container(
                     padding: const EdgeInsets.all(14),
                     decoration: BoxDecoration(
@@ -706,10 +721,10 @@ class _HomeScreenState extends State<HomeScreen> {
                   subtitle: LocalizationService.tr('accept_payment_sub', lang: lang),
                   icon: Icons.add_circle,
                   color: AppTheme.primaryBlue,
-                  badge: (!appState.isAdmin && appState.isDayEndFinalized)
+                  badge: (!appState.isAdmin && !appState.isSupervisor && appState.isDayEndFinalized)
                       ? LocalizationService.tr('day_end_locked', lang: lang)
                       : (!appState.isAdmin && !appState.isGpsOnline ? (lang == 'si' ? 'GPS අවශ්‍යයි' : 'GPS Required') : null),
-                  badgeColor: (!appState.isAdmin && appState.isDayEndFinalized) ? AppTheme.dangerRed : const Color(0xFFDC2626),
+                  badgeColor: (!appState.isAdmin && !appState.isSupervisor && appState.isDayEndFinalized) ? AppTheme.dangerRed : const Color(0xFFDC2626),
                   onTap: () => _handleAcceptPaymentTap(context, appState, lang),
                 ),
                 const SizedBox(height: 10),
@@ -970,7 +985,7 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   void _handleAcceptPaymentTap(BuildContext context, AppState appState, String lang) async {
-    if (!appState.isAdmin && appState.isDayEndFinalized) {
+    if (!appState.isAdmin && !appState.isSupervisor && appState.isDayEndFinalized) {
       _showDayEndLockedDialog(context, lang);
       return;
     }

@@ -1226,7 +1226,7 @@ class _CustomersScreenState extends State<CustomersScreen> {
                             elevation: 0,
                           ),
                           onPressed: () {
-                            if (appState.isDayEndFinalized) {
+                            if (!appState.isAdmin && !appState.isSupervisor && appState.isDayEndFinalized) {
                               ScaffoldMessenger.of(context).showSnackBar(
                                 SnackBar(
                                   content: Text(LocalizationService.tr('day_end_locked_msg', lang: lang)),
