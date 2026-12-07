@@ -217,19 +217,121 @@ class ReceiptPrinterService {
           ),
 
           if (receipt.groupedReceipts.length > 1) ...[
-            pw.SizedBox(height: 3),
-            ...receipt.groupedReceipts.map(
-              (r) => pw.Text(
-                'Rcpt: ${r.manualReceiptNo} | Chq: #${r.chequeNumber ?? ""} | Rs. ${currencyFormat.format(r.totalAmount)}${r.chequeDate != null ? ' | ${dateFormat.format(r.chequeDate!)}' : ''}',
-                style: pw.TextStyle(fontSize: 7.5, fontWeight: pw.FontWeight.bold, color: PdfColors.grey900),
-              ),
-            ),
+
+            pw.SizedBox(height: 5),
+
+            ...receipt.groupedReceipts.asMap().entries.map(
+
+              (entry) {
+
+                final idx = entry.key;
+
+                final r = entry.value;
+
+                return pw.Column(
+
+                  crossAxisAlignment: pw.CrossAxisAlignment.start,
+
+                  children: [
+
+                    if (idx > 0)
+
+                      pw.Padding(
+
+                        padding: const pw.EdgeInsets.symmetric(vertical: 8),
+
+                        child: pw.Divider(thickness: 0.6, color: PdfColors.grey400),
+
+                      ),
+
+                    pw.Row(
+
+                      mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+
+                      children: [
+
+                        pw.Text(
+
+                          'RECEIPT',
+
+                          style: pw.TextStyle(fontSize: 8, fontWeight: pw.FontWeight.bold),
+
+                        ),
+
+                        pw.Text(
+
+                          'No. ${r.manualReceiptNo}',
+
+                          style: pw.TextStyle(
+
+                            fontSize: 8.5,
+
+                            fontWeight: pw.FontWeight.bold,
+
+                            color: PdfColors.red800,
+
+                          ),
+
+                        ),
+
+                      ],
+
+                    ),
+
+                    pw.SizedBox(height: 2),
+
+                    pw.Text(
+
+                      'Cheque: #${r.chequeNumber ?? ''}',
+
+                      style: const pw.TextStyle(fontSize: 7, color: PdfColors.grey800),
+
+                    ),
+
+                    pw.Text(
+
+                      'Bank: ${r.bank ?? ''} | Branch: ${r.branch ?? ''}',
+
+                      style: const pw.TextStyle(fontSize: 7, color: PdfColors.grey800),
+
+                    ),
+
+                    pw.Text(
+
+                      'Date: ${r.chequeDate != null ? dateFormat.format(r.chequeDate!) : ''}',
+
+                      style: const pw.TextStyle(fontSize: 7, color: PdfColors.grey800),
+
+                    ),
+
+                    pw.Text(
+
+                      'Amount: Rs. ${currencyFormat.format(r.totalAmount)}',
+
+                      style: pw.TextStyle(fontSize: 7.5, fontWeight: pw.FontWeight.bold),
+
+                    ),
+
+                  ],
+
+                );
+
+              },
+
+            ).toList(),
+
           ] else if (receipt.paymentMethod == PaymentMethod.cheque) ...[
+
             pw.SizedBox(height: 3),
+
             pw.Text(
+
               'Cheque: #${receipt.chequeNumber ?? ""} | ${receipt.bank ?? ""} (${receipt.branch ?? ""}) | Date: ${receipt.chequeDate != null ? dateFormat.format(receipt.chequeDate!) : ""}',
+
               style: const pw.TextStyle(fontSize: 7.5, color: PdfColors.grey800),
+
             ),
+
           ],
 
           pw.SizedBox(height: 6),

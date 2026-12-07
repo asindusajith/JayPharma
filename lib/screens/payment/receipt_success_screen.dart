@@ -164,12 +164,21 @@ class _ReceiptSuccessScreenState extends State<ReceiptSuccessScreen> {
                                 lang == 'si' ? 'ගෙවීම සාර්ථකව සටහන් විය!' : 'Payment Recorded Successfully!',
                                 style: GoogleFonts.inter(fontSize: 14, fontWeight: FontWeight.bold, color: const Color(0xFF166534)),
                               ),
-                              Text(
-                                lang == 'si'
-                                    ? 'රිසිට්පත් #${widget.receipt.manualReceiptNo} දත්ත පද්ධතියේ සුරැකිණි.'
-                                    : 'Receipt #${widget.receipt.manualReceiptNo} has been saved to database.',
-                                style: GoogleFonts.inter(fontSize: 11.5, color: const Color(0xFF15803D)),
-                              ),
+                              if (widget.receipt.groupedReceipts.isNotEmpty) ...[
+                                Text(
+                                  lang == 'si'
+                                      ? 'රිසිට්පත්: ${widget.receipt.groupedReceipts.map((r) => r.manualReceiptNo).join(', ')} දත්ත පද්ධතියේ සුරැකිණි.'
+                                      : 'Receipts: ${widget.receipt.groupedReceipts.map((r) => r.manualReceiptNo).join(', ')} saved to database.',
+                                  style: GoogleFonts.inter(fontSize: 11.5, color: const Color(0xFF15803D)),
+                                ),
+                              ] else ...[
+                                Text(
+                                  lang == 'si'
+                                      ? 'රිසිට්පත් #${widget.receipt.manualReceiptNo} දත්ත පද්ධතියේ සුරැකිණි.'
+                                      : 'Receipt #${widget.receipt.manualReceiptNo} has been saved to database.',
+                                  style: GoogleFonts.inter(fontSize: 11.5, color: const Color(0xFF15803D)),
+                                ),
+                              ],
                             ],
                           ),
                         ),

@@ -213,6 +213,60 @@ class _PreviewPaymentScreenState extends State<PreviewPaymentScreen> {
                                   LocalizationService.tr('cheque_date', lang: lang),
                                   appState.draftChequeDate != null ? dateFormat.format(appState.draftChequeDate!) : 'N/A',
                                 ),
+                                if (appState.draftExtraCheques.isNotEmpty) ...[
+                                  const SizedBox(height: 12),
+                                  Text(
+                                    'Additional Cheques (${appState.draftExtraCheques.length})',
+                                    style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.bold, color: AppTheme.primaryBlue),
+                                  ),
+                                  const SizedBox(height: 8),
+                                  ...appState.draftExtraCheques.asMap().entries.map((entry) {
+                                    final idx = entry.key;
+                                    final chq = entry.value;
+                                    return Container(
+                                      margin: const EdgeInsets.only(bottom: 8),
+                                      padding: const EdgeInsets.all(10),
+                                      decoration: BoxDecoration(
+                                        color: Colors.white,
+                                        borderRadius: BorderRadius.circular(8),
+                                        border: Border.all(color: const Color(0xFFE2E8F0)),
+                                      ),
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            'Cheque #${idx + 2}',
+                                            style: GoogleFonts.inter(fontSize: 11, fontWeight: FontWeight.bold, color: AppTheme.textDark),
+                                          ),
+                                          const SizedBox(height: 4),
+                                          Row(
+                                            children: [
+                                              Expanded(
+                                                child: Text(
+                                                  'No: ${chq.chequeNumber}',
+                                                  style: GoogleFonts.inter(fontSize: 11, color: AppTheme.textMuted),
+                                                ),
+                                              ),
+                                              Expanded(
+                                                child: Text(
+                                                  'Rs. ${currency.format(chq.amount)}',
+                                                  style: GoogleFonts.inter(fontSize: 11, fontWeight: FontWeight.bold, color: AppTheme.primaryNavy),
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                          if (chq.chequeDate != null) ...[
+                                            const SizedBox(height: 2),
+                                            Text(
+                                              'Date: ${dateFormat.format(chq.chequeDate!)}',
+                                              style: GoogleFonts.inter(fontSize: 10, color: AppTheme.textMuted),
+                                            ),
+                                          ],
+                                        ],
+                                      ),
+                                    );
+                                  }).toList(),
+                                ],
                               ],
                             ),
                           ),
