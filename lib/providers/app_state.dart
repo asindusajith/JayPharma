@@ -1745,13 +1745,16 @@ class AppState extends ChangeNotifier {
   }
 
   // Check if Day-End was previously finalized or if today is a New Day requiring OTP
+  // Only applies to Collector accounts (Admin, Supervisor, and Office bypass Day-Start lock)
   Future<void> checkDayEndStatus({bool forceServer = false}) async {
-    if (currentUser.isAdmin) {
+    if (!currentUser.isCollector) {
       isDayEndFinalized = false;
       dayEndFinalizedAt = null;
       dayStartLockReason = null;
       notifyListeners();
-      startManagerAccessPolling();
+      if (currentUser.isAdmin || currentUser.isSupervisor) {
+        startManagerAccessPolling();
+      }
       return;
     }
 

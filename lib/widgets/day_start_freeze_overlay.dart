@@ -149,6 +149,9 @@ class _DayStartFreezeOverlayState extends State<DayStartFreezeOverlay> with Sing
   @override
   Widget build(BuildContext context) {
     final appState = Provider.of<AppState>(context);
+    if (!appState.currentUser.isCollector || !appState.isDayEndFinalized) {
+      return const SizedBox.shrink();
+    }
     final lang = appState.currentLanguage;
     final isSi = lang == 'si';
 
