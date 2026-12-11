@@ -1,6 +1,6 @@
 import 'dart:convert';
-import 'dart:typed_data';
 import 'package:camera/camera.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:http/http.dart' as http;
@@ -64,7 +64,6 @@ class _DeliveryInvoiceScanScreenState extends State<DeliveryInvoiceScanScreen> {
   bool _isCapturing = false;
   bool _isProcessing = false;
   bool _isUploading = false;
-  ScanFilterMode _filterMode = ScanFilterMode.enhance;
   Offset? _focusPointNorm;
 
   final List<_ScannedPage> _pages = [];
@@ -169,7 +168,7 @@ class _DeliveryInvoiceScanScreenState extends State<DeliveryInvoiceScanScreen> {
         rawBytes,
         customCorners: corners,
         quarterTurns: quarterTurns,
-        filterMode: _filterMode,
+        filterMode: ScanFilterMode.enhance,
       );
 
       if (!mounted) return;
@@ -189,33 +188,6 @@ class _DeliveryInvoiceScanScreenState extends State<DeliveryInvoiceScanScreen> {
         }
       });
 
-      await _runOcrVerification();
-    } finally {
-      if (mounted) setState(() => _isProcessing = false);
-    }
-  }
-
-  Future<void> _applyFilterModeToAllPages(ScanFilterMode mode) async {
-    if (_isProcessing) return;
-    setState(() {
-      _filterMode = mode;
-      _isProcessing = true;
-    });
-    try {
-      final updated = <_ScannedPage>[];
-      for (final page in _pages) {
-        final cleaned = await DocumentProcessorService.applyFilterToWarped(
-          page.warpedOriginalBytes,
-          filterMode: mode,
-        );
-        updated.add(page.copyWith(cleanedBytes: cleaned));
-      }
-      if (!mounted) return;
-      setState(() {
-        _pages
-          ..clear()
-          ..addAll(updated);
-      });
       await _runOcrVerification();
     } finally {
       if (mounted) setState(() => _isProcessing = false);
@@ -297,11 +269,6 @@ class _DeliveryInvoiceScanScreenState extends State<DeliveryInvoiceScanScreen> {
         ocrBytes = await DocumentProcessorService.applyFilterToWarped(
           page.warpedOriginalBytes,
           filterMode: ScanFilterMode.bwCrisp,
-        );
-      } else if (_filterMode == ScanFilterMode.original || _filterMode == ScanFilterMode.lighten) {
-        ocrBytes = await DocumentProcessorService.applyFilterToWarped(
-          page.warpedOriginalBytes,
-          filterMode: ScanFilterMode.enhance,
         );
       } else {
         ocrBytes = page.cleanedBytes;
@@ -503,19 +470,6 @@ class _DeliveryInvoiceScanScreenState extends State<DeliveryInvoiceScanScreen> {
     }
   }
 
-  String _filterLabel(ScanFilterMode mode, bool isSi) {
-    switch (mode) {
-      case ScanFilterMode.enhance:
-        return isSi ? 'පැහැදිලි (Auto)' : 'Enhance';
-      case ScanFilterMode.bwCrisp:
-        return isSi ? 'කළු-සුදු (Crisp)' : 'B&W Crisp';
-      case ScanFilterMode.lighten:
-        return isSi ? 'සැහැල්ලු (Lighten)' : 'Lighten';
-      case ScanFilterMode.original:
-        return isSi ? 'මුල් පිටපත' : 'Original';
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
     final appState = Provider.of<AppState>(context);
@@ -596,32 +550,10 @@ class _DeliveryInvoiceScanScreenState extends State<DeliveryInvoiceScanScreen> {
                                 child: Stack(
                                   fit: StackFit.expand,
                                   children: [
-                                    Center(child: CameraPreview(_cameraController!)),
-                                    IgnorePointer(
-                                      child: CustomPaint(
-                                        painter: const _ViewfinderBracketsPainter(),
-                                      ),
-                                    ),
-                                    Positioned(
-                                      top: 14,
-                                      left: 0,
-                                      right: 0,
-                                      child: Center(
-                                        child: Container(
-                                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-                                          decoration: BoxDecoration(
-                                            color: Colors.black54,
-                                            borderRadius: BorderRadius.circular(20),
-                                          ),
-                                          child: Text(
-                                            isSi
-                                                ? 'මුළු ඉන්වොයිස් පිටුවම රාමුව තුළ පැහැදිලිව තබන්න'
-                                                : 'Keep the entire invoice inside frame • Tap to focus',
-                                            style: GoogleFonts.inter(fontSize: 11.5, color: Colors.white),
-                                          ),
-                                        ),
-                                      ),
-                                    ),
+                                    if (kIsWeb)
+                                      SizedBox.expand(child: _cameraController!.buildPreview())
+                                    else
+                                      Center(child: CameraPreview(_cameraController!)),
                                     if (_focusPointNorm != null)
                                       Positioned(
                                         left: _focusPointNorm!.dx * constraints.maxWidth - 26,
@@ -747,63 +679,6 @@ class _DeliveryInvoiceScanScreenState extends State<DeliveryInvoiceScanScreen> {
                   ),
                   const SizedBox(height: 12),
 
-                  // CamScanner-Style Filter Strip
-                  Container(
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: Colors.white,
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(color: const Color(0xFFE2E8F0)),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            Text(
-                              isSi ? 'Scan පැහැදිලි කිරීමේ මාදිලිය' : 'Scan Filter Mode',
-                              style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.bold, color: AppTheme.textDark),
-                            ),
-                            Text(
-                              isSi ? 'අත්සන් සහ මුද්‍රා සුරකී' : 'Preserves signatures & stamps',
-                              style: GoogleFonts.inter(fontSize: 10.5, color: AppTheme.textMuted),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 10),
-                        Row(
-                          children: [
-                            _buildFilterChip(
-                              mode: ScanFilterMode.enhance,
-                              icon: Icons.auto_fix_high_rounded,
-                              label: _filterLabel(ScanFilterMode.enhance, isSi),
-                            ),
-                            const SizedBox(width: 6),
-                            _buildFilterChip(
-                              mode: ScanFilterMode.bwCrisp,
-                              icon: Icons.contrast_rounded,
-                              label: _filterLabel(ScanFilterMode.bwCrisp, isSi),
-                            ),
-                            const SizedBox(width: 6),
-                            _buildFilterChip(
-                              mode: ScanFilterMode.lighten,
-                              icon: Icons.wb_sunny_outlined,
-                              label: _filterLabel(ScanFilterMode.lighten, isSi),
-                            ),
-                            const SizedBox(width: 6),
-                            _buildFilterChip(
-                              mode: ScanFilterMode.original,
-                              icon: Icons.image_outlined,
-                              label: _filterLabel(ScanFilterMode.original, isSi),
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-
                   // Processing or OCR Status Banner
                   if (_isProcessing)
                     Container(
@@ -921,7 +796,7 @@ class _DeliveryInvoiceScanScreenState extends State<DeliveryInvoiceScanScreen> {
                               mainAxisAlignment: MainAxisAlignment.spaceBetween,
                               children: [
                                 Text(
-                                  'Page ${i + 1} • ${_filterLabel(_filterMode, isSi)}',
+                                  isSi ? 'පිටුව ${i + 1}' : 'Scanned Document • Page ${i + 1}',
                                   style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.bold),
                                 ),
                                 Row(
@@ -1054,85 +929,4 @@ class _DeliveryInvoiceScanScreenState extends State<DeliveryInvoiceScanScreen> {
       ),
     );
   }
-
-  Widget _buildFilterChip({
-    required ScanFilterMode mode,
-    required IconData icon,
-    required String label,
-  }) {
-    final bool selected = _filterMode == mode;
-    return Expanded(
-      child: InkWell(
-        onTap: _isProcessing || _filterMode == mode ? null : () => _applyFilterModeToAllPages(mode),
-        borderRadius: BorderRadius.circular(10),
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 160),
-          padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 4),
-          decoration: BoxDecoration(
-            color: selected ? const Color(0xFFECFDF5) : const Color(0xFFF8FAFC),
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(
-              color: selected ? const Color(0xFF10B981) : const Color(0xFFE2E8F0),
-              width: selected ? 1.6 : 1.0,
-            ),
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                icon,
-                size: 18,
-                color: selected ? const Color(0xFF059669) : const Color(0xFF64748B),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                textAlign: TextAlign.center,
-                style: GoogleFonts.inter(
-                  fontSize: 10.5,
-                  fontWeight: selected ? FontWeight.bold : FontWeight.w500,
-                  color: selected ? const Color(0xFF065F46) : const Color(0xFF475569),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _ViewfinderBracketsPainter extends CustomPainter {
-  const _ViewfinderBracketsPainter();
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final marginX = size.width * 0.08;
-    final marginY = size.height * 0.10;
-    final rect = Rect.fromLTRB(marginX, marginY, size.width - marginX, size.height - marginY);
-    const len = 28.0;
-    final paint = Paint()
-      ..color = Colors.white.withValues(alpha: 0.78)
-      ..strokeWidth = 3.0
-      ..strokeCap = StrokeCap.round
-      ..style = PaintingStyle.stroke;
-
-    // Top-left
-    canvas.drawLine(rect.topLeft, rect.topLeft + const Offset(len, 0), paint);
-    canvas.drawLine(rect.topLeft, rect.topLeft + const Offset(0, len), paint);
-    // Top-right
-    canvas.drawLine(rect.topRight, rect.topRight + const Offset(-len, 0), paint);
-    canvas.drawLine(rect.topRight, rect.topRight + const Offset(0, len), paint);
-    // Bottom-right
-    canvas.drawLine(rect.bottomRight, rect.bottomRight + const Offset(-len, 0), paint);
-    canvas.drawLine(rect.bottomRight, rect.bottomRight + const Offset(0, -len), paint);
-    // Bottom-left
-    canvas.drawLine(rect.bottomLeft, rect.bottomLeft + const Offset(len, 0), paint);
-    canvas.drawLine(rect.bottomLeft, rect.bottomLeft + const Offset(0, -len), paint);
-  }
-
-  @override
-  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }
