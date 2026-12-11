@@ -13,6 +13,38 @@ import '../../services/document_processor_service.dart';
 import '../../services/ocr_matcher.dart';
 import '../../services/ocr_service.dart';
 import '../../theme/app_theme.dart';
+import '../../widgets/document_crop_screen.dart';
+
+class _ScannedPage {
+  final Uint8List rawBytes;
+  final List<Offset> corners;
+  final int quarterTurns;
+  final Uint8List warpedOriginalBytes;
+  final Uint8List cleanedBytes;
+
+  const _ScannedPage({
+    required this.rawBytes,
+    required this.corners,
+    required this.quarterTurns,
+    required this.warpedOriginalBytes,
+    required this.cleanedBytes,
+  });
+
+  _ScannedPage copyWith({
+    List<Offset>? corners,
+    int? quarterTurns,
+    Uint8List? warpedOriginalBytes,
+    Uint8List? cleanedBytes,
+  }) {
+    return _ScannedPage(
+      rawBytes: rawBytes,
+      corners: corners ?? this.corners,
+      quarterTurns: quarterTurns ?? this.quarterTurns,
+      warpedOriginalBytes: warpedOriginalBytes ?? this.warpedOriginalBytes,
+      cleanedBytes: cleanedBytes ?? this.cleanedBytes,
+    );
+  }
+}
 
 class DeliveryInvoiceScanScreen extends StatefulWidget {
   final DeliveryAssignment assignment;
@@ -32,11 +64,10 @@ class _DeliveryInvoiceScanScreenState extends State<DeliveryInvoiceScanScreen> {
   bool _isCapturing = false;
   bool _isProcessing = false;
   bool _isUploading = false;
-  bool _enhanceReadability = true;
-  int _quarterTurns = 0;
+  ScanFilterMode _filterMode = ScanFilterMode.enhance;
+  Offset? _focusPointNorm;
 
-  final List<Uint8List> _rawPages = [];
-  final List<Uint8List> _cleanedPages = [];
+  final List<_ScannedPage> _pages = [];
   OcrVerificationResult? _ocrResult;
 
   @override
@@ -65,8 +96,24 @@ class _DeliveryInvoiceScanScreenState extends State<DeliveryInvoiceScanScreen> {
         (c) => c.lensDirection == CameraLensDirection.back,
         orElse: () => cams.first,
       );
-      final ctrl = CameraController(backCam, ResolutionPreset.high, enableAudio: false);
-      await ctrl.initialize();
+
+      CameraController ctrl = CameraController(
+        backCam,
+        ResolutionPreset.veryHigh,
+        enableAudio: false,
+      );
+      try {
+        await ctrl.initialize();
+      } catch (_) {
+        await ctrl.dispose();
+        ctrl = CameraController(
+          backCam,
+          ResolutionPreset.high,
+          enableAudio: false,
+        );
+        await ctrl.initialize();
+      }
+
       if (!mounted) {
         await ctrl.dispose();
         return;
@@ -91,11 +138,26 @@ class _DeliveryInvoiceScanScreenState extends State<DeliveryInvoiceScanScreen> {
     super.dispose();
   }
 
+  Future<void> _handleTapToFocus(TapUpDetails details, BoxConstraints constraints) async {
+    final ctrl = _cameraController;
+    if (ctrl == null || !ctrl.value.isInitialized) return;
+    final nx = (details.localPosition.dx / constraints.maxWidth).clamp(0.05, 0.95);
+    final ny = (details.localPosition.dy / constraints.maxHeight).clamp(0.05, 0.95);
+    setState(() => _focusPointNorm = Offset(nx, ny));
+    try {
+      await ctrl.setFocusPoint(Offset(nx, ny));
+      await ctrl.setExposurePoint(Offset(nx, ny));
+    } catch (_) {}
+    Future.delayed(const Duration(milliseconds: 950), () {
+      if (mounted) setState(() => _focusPointNorm = null);
+    });
+  }
+
   Future<void> _processAndVerifyPage(
     Uint8List rawBytes, {
-    bool append = true,
+    required List<Offset> corners,
+    required int quarterTurns,
     int replaceIdx = -1,
-    List<Offset>? customCorners,
   }) async {
     setState(() {
       _isProcessing = true;
@@ -105,75 +167,52 @@ class _DeliveryInvoiceScanScreenState extends State<DeliveryInvoiceScanScreen> {
     try {
       final processed = await DocumentProcessorService.processScannedPage(
         rawBytes,
-        customCorners: customCorners,
-        quarterTurns: _quarterTurns,
-        enhanceReadability: _enhanceReadability,
+        customCorners: corners,
+        quarterTurns: quarterTurns,
+        filterMode: _filterMode,
       );
 
       if (!mounted) return;
+      final page = _ScannedPage(
+        rawBytes: rawBytes,
+        corners: processed.detectedCorners,
+        quarterTurns: quarterTurns,
+        warpedOriginalBytes: processed.warpedOriginalBytes,
+        cleanedBytes: processed.cleanedImageBytes,
+      );
+
       setState(() {
-        if (append) {
-          _rawPages.add(rawBytes);
-          _cleanedPages.add(processed.cleanedImageBytes);
-        } else if (replaceIdx >= 0 && replaceIdx < _cleanedPages.length) {
-          _cleanedPages[replaceIdx] = processed.cleanedImageBytes;
+        if (replaceIdx >= 0 && replaceIdx < _pages.length) {
+          _pages[replaceIdx] = page;
+        } else {
+          _pages.add(page);
         }
       });
 
-      // Run OCR across the first page (or all pages combined)
       await _runOcrVerification();
     } finally {
       if (mounted) setState(() => _isProcessing = false);
     }
   }
 
-  Future<void> _runOcrVerification() async {
-    if (_cleanedPages.isEmpty) return;
-    // Check OCR across captured pages until a match or strongest candidate is found
-    OcrVerificationResult? bestResult;
-    final combinedText = StringBuffer();
-
-    for (final pageBytes in _cleanedPages) {
-      final res = await OcrService.verifyInvoiceFromImage(
-        imageBytes: pageBytes,
-        targetInvoiceNo: widget.assignment.invoiceNo,
-      );
-      combinedText.writeln(res.fullText);
-      if (res.isMatched) {
-        bestResult = res;
-        break;
-      }
-      bestResult ??= res;
-    }
-
-    if (bestResult != null && !bestResult.isMatched && _cleanedPages.length > 1) {
-      bestResult = OcrInvoiceMatcher.verify(
-        targetInvoiceNo: widget.assignment.invoiceNo,
-        rawOcrText: combinedText.toString(),
-      );
-    }
-
-    if (mounted) {
-      setState(() => _ocrResult = bestResult);
-    }
-  }
-
-  Future<void> _reprocessAll() async {
-    if (_rawPages.isEmpty) return;
-    setState(() => _isProcessing = true);
+  Future<void> _applyFilterModeToAllPages(ScanFilterMode mode) async {
+    if (_isProcessing) return;
+    setState(() {
+      _filterMode = mode;
+      _isProcessing = true;
+    });
     try {
-      final updated = <Uint8List>[];
-      for (final raw in _rawPages) {
-        final processed = await DocumentProcessorService.processScannedPage(
-          raw,
-          quarterTurns: _quarterTurns,
-          enhanceReadability: _enhanceReadability,
+      final updated = <_ScannedPage>[];
+      for (final page in _pages) {
+        final cleaned = await DocumentProcessorService.applyFilterToWarped(
+          page.warpedOriginalBytes,
+          filterMode: mode,
         );
-        updated.add(processed.cleanedImageBytes);
+        updated.add(page.copyWith(cleanedBytes: cleaned));
       }
       if (!mounted) return;
       setState(() {
-        _cleanedPages
+        _pages
           ..clear()
           ..addAll(updated);
       });
@@ -183,20 +222,131 @@ class _DeliveryInvoiceScanScreenState extends State<DeliveryInvoiceScanScreen> {
     }
   }
 
+  Future<void> _recropPage(int index) async {
+    if (_isProcessing || index < 0 || index >= _pages.length) return;
+    final appState = Provider.of<AppState>(context, listen: false);
+    final isSi = appState.currentLanguage == 'si';
+    final page = _pages[index];
+
+    final cropResult = await Navigator.push<DocumentCropResult>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => DocumentCropScreen(
+          rawBytes: page.rawBytes,
+          initialCorners: page.corners,
+          initialQuarterTurns: page.quarterTurns,
+          isSinhala: isSi,
+        ),
+      ),
+    );
+    if (cropResult != null && mounted) {
+      await _processAndVerifyPage(
+        page.rawBytes,
+        corners: cropResult.corners,
+        quarterTurns: cropResult.quarterTurns,
+        replaceIdx: index,
+      );
+    }
+  }
+
+  Future<void> _rotatePage(int index) async {
+    if (_isProcessing || index < 0 || index >= _pages.length) return;
+    final page = _pages[index];
+    final nextTurns = (page.quarterTurns + 1) % 4;
+    final rotatedCorners = DocumentProcessorService.orderCorners(
+      page.corners
+          .map((p) => Offset((1.0 - p.dy).clamp(0.0, 1.0), p.dx.clamp(0.0, 1.0)))
+          .toList(),
+    );
+    await _processAndVerifyPage(
+      page.rawBytes,
+      corners: rotatedCorners,
+      quarterTurns: nextTurns,
+      replaceIdx: index,
+    );
+  }
+
+  Future<void> _runOcrVerification() async {
+    if (_pages.isEmpty) return;
+
+    // Pass 1: Use enhanced image (or internal enhance copy if user chose original/lighten)
+    OcrVerificationResult? bestResult = await _ocrAcrossPages(
+      useBwCrisp: false,
+    );
+
+    // Pass 2 fallback: if low confidence, retry with high-contrast B&W crisp filter
+    if (bestResult != null && bestResult.status == OcrMatchStatus.lowConfidence) {
+      final pass2 = await _ocrAcrossPages(useBwCrisp: true);
+      if (pass2 != null && (pass2.isMatched || pass2.status == OcrMatchStatus.mismatch)) {
+        bestResult = pass2;
+      }
+    }
+
+    if (mounted) {
+      setState(() => _ocrResult = bestResult);
+    }
+  }
+
+  Future<OcrVerificationResult?> _ocrAcrossPages({required bool useBwCrisp}) async {
+    OcrVerificationResult? bestResult;
+    final combinedText = StringBuffer();
+
+    for (final page in _pages) {
+      final Uint8List ocrBytes;
+      if (useBwCrisp) {
+        ocrBytes = await DocumentProcessorService.applyFilterToWarped(
+          page.warpedOriginalBytes,
+          filterMode: ScanFilterMode.bwCrisp,
+        );
+      } else if (_filterMode == ScanFilterMode.original || _filterMode == ScanFilterMode.lighten) {
+        ocrBytes = await DocumentProcessorService.applyFilterToWarped(
+          page.warpedOriginalBytes,
+          filterMode: ScanFilterMode.enhance,
+        );
+      } else {
+        ocrBytes = page.cleanedBytes;
+      }
+
+      final res = await OcrService.verifyInvoiceFromImage(
+        imageBytes: ocrBytes,
+        targetInvoiceNo: widget.assignment.invoiceNo,
+      );
+      combinedText.writeln(res.fullText);
+      if (res.isMatched) {
+        return res;
+      }
+      bestResult ??= res;
+    }
+
+    if (bestResult != null && !bestResult.isMatched && _pages.length > 1) {
+      bestResult = OcrInvoiceMatcher.verify(
+        targetInvoiceNo: widget.assignment.invoiceNo,
+        rawOcrText: combinedText.toString(),
+      );
+    }
+    return bestResult;
+  }
+
   Future<void> _capturePhoto() async {
     if (_cameraController == null || !_cameraController!.value.isInitialized || _isCapturing) return;
+    final isSi = Provider.of<AppState>(context, listen: false).currentLanguage == 'si';
     setState(() => _isCapturing = true);
     try {
       final file = await _cameraController!.takePicture();
       final bytes = await file.readAsBytes();
       if (mounted) {
-        final cropResult = await Navigator.push<_CropResult>(
+        final cropResult = await Navigator.push<DocumentCropResult>(
           context,
-          MaterialPageRoute(builder: (_) => _InteractiveCropScreen(rawBytes: bytes)),
+          MaterialPageRoute(
+            builder: (_) => DocumentCropScreen(rawBytes: bytes, isSinhala: isSi),
+          ),
         );
         if (cropResult != null && mounted) {
-          _quarterTurns = cropResult.quarterTurns;
-          await _processAndVerifyPage(bytes, append: true, customCorners: cropResult.corners);
+          await _processAndVerifyPage(
+            bytes,
+            corners: cropResult.corners,
+            quarterTurns: cropResult.quarterTurns,
+          );
         }
       }
     } catch (e) {
@@ -211,19 +361,25 @@ class _DeliveryInvoiceScanScreenState extends State<DeliveryInvoiceScanScreen> {
   }
 
   Future<void> _pickImageFallback() async {
+    final isSi = Provider.of<AppState>(context, listen: false).currentLanguage == 'si';
     try {
       final picker = ImagePicker();
-      final file = await picker.pickImage(source: ImageSource.gallery, imageQuality: 95);
+      final file = await picker.pickImage(source: ImageSource.gallery, imageQuality: 96);
       if (file == null) return;
       final bytes = await file.readAsBytes();
       if (mounted) {
-        final cropResult = await Navigator.push<_CropResult>(
+        final cropResult = await Navigator.push<DocumentCropResult>(
           context,
-          MaterialPageRoute(builder: (_) => _InteractiveCropScreen(rawBytes: bytes)),
+          MaterialPageRoute(
+            builder: (_) => DocumentCropScreen(rawBytes: bytes, isSinhala: isSi),
+          ),
         );
         if (cropResult != null && mounted) {
-          _quarterTurns = cropResult.quarterTurns;
-          await _processAndVerifyPage(bytes, append: true, customCorners: cropResult.corners);
+          await _processAndVerifyPage(
+            bytes,
+            corners: cropResult.corners,
+            quarterTurns: cropResult.quarterTurns,
+          );
         }
       }
     } catch (e) {
@@ -244,15 +400,40 @@ class _DeliveryInvoiceScanScreenState extends State<DeliveryInvoiceScanScreen> {
     } catch (_) {}
   }
 
+  void _openFullScreenPreview(Uint8List imageBytes, int pageNum) {
+    showDialog<void>(
+      context: context,
+      barrierColor: Colors.black87,
+      builder: (ctx) => Dialog.fullscreen(
+        backgroundColor: Colors.black,
+        child: Scaffold(
+          backgroundColor: Colors.black,
+          appBar: AppBar(
+            backgroundColor: Colors.black,
+            foregroundColor: Colors.white,
+            title: Text('Page $pageNum', style: GoogleFonts.outfit(fontSize: 16)),
+          ),
+          body: InteractiveViewer(
+            minScale: 1.0,
+            maxScale: 5.0,
+            child: Center(
+              child: Image.memory(imageBytes, fit: BoxFit.contain),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Future<void> _submitScan({required String verificationMode}) async {
-    if (_cleanedPages.isEmpty || _isUploading) return;
+    if (_pages.isEmpty || _isUploading) return;
     final appState = Provider.of<AppState>(context, listen: false);
     final isSi = appState.currentLanguage == 'si';
 
     setState(() => _isUploading = true);
     try {
       final pdfBytes = await DocumentProcessorService.buildCleanPdf(
-        _cleanedPages,
+        _pages.map((p) => p.cleanedBytes).toList(),
         invoiceNo: widget.assignment.invoiceNo,
         author: appState.collectorName,
       );
@@ -295,7 +476,6 @@ class _DeliveryInvoiceScanScreenState extends State<DeliveryInvoiceScanScreen> {
         }
         throw Exception('Server status ${response.statusCode}');
       } catch (networkErr) {
-        // Offline / connectivity unavailable: save securely on device for auto-upload when online
         await DeliveryOfflineQueueService.enqueueScan(
           QueuedDeliveryScan(
             assignmentId: widget.assignment.id,
@@ -320,6 +500,19 @@ class _DeliveryInvoiceScanScreenState extends State<DeliveryInvoiceScanScreen> {
       }
     } finally {
       if (mounted) setState(() => _isUploading = false);
+    }
+  }
+
+  String _filterLabel(ScanFilterMode mode, bool isSi) {
+    switch (mode) {
+      case ScanFilterMode.enhance:
+        return isSi ? 'පැහැදිලි (Auto)' : 'Enhance';
+      case ScanFilterMode.bwCrisp:
+        return isSi ? 'කළු-සුදු (Crisp)' : 'B&W Crisp';
+      case ScanFilterMode.lighten:
+        return isSi ? 'සැහැල්ලු (Lighten)' : 'Lighten';
+      case ScanFilterMode.original:
+        return isSi ? 'මුල් පිටපත' : 'Original';
     }
   }
 
@@ -355,11 +548,11 @@ class _DeliveryInvoiceScanScreenState extends State<DeliveryInvoiceScanScreen> {
                 icon: Icon(_flashMode == FlashMode.off ? Icons.flash_off : Icons.flash_on, color: Colors.amber),
                 onPressed: _toggleFlash,
               ),
-            if (_cleanedPages.isNotEmpty)
+            if (_pages.isNotEmpty)
               TextButton(
                 onPressed: () => setState(() => _showCameraView = false),
                 child: Text(
-                  'Preview (${_cleanedPages.length})',
+                  'Preview (${_pages.length})',
                   style: const TextStyle(color: Color(0xFF38BDF8), fontWeight: FontWeight.bold),
                 ),
               ),
@@ -395,13 +588,59 @@ class _DeliveryInvoiceScanScreenState extends State<DeliveryInvoiceScanScreen> {
                               ),
                             ),
                           )
-                        : Center(
-                            child: AspectRatio(
-                              aspectRatio: _cameraController!.value.aspectRatio > 0
-                                  ? _cameraController!.value.aspectRatio
-                                  : (3 / 4),
-                              child: CameraPreview(_cameraController!),
-                            ),
+                        : LayoutBuilder(
+                            builder: (context, constraints) {
+                              return GestureDetector(
+                                behavior: HitTestBehavior.opaque,
+                                onTapUp: (d) => _handleTapToFocus(d, constraints),
+                                child: Stack(
+                                  fit: StackFit.expand,
+                                  children: [
+                                    Center(child: CameraPreview(_cameraController!)),
+                                    IgnorePointer(
+                                      child: CustomPaint(
+                                        painter: const _ViewfinderBracketsPainter(),
+                                      ),
+                                    ),
+                                    Positioned(
+                                      top: 14,
+                                      left: 0,
+                                      right: 0,
+                                      child: Center(
+                                        child: Container(
+                                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                                          decoration: BoxDecoration(
+                                            color: Colors.black54,
+                                            borderRadius: BorderRadius.circular(20),
+                                          ),
+                                          child: Text(
+                                            isSi
+                                                ? 'මුළු ඉන්වොයිස් පිටුවම රාමුව තුළ පැහැදිලිව තබන්න'
+                                                : 'Keep the entire invoice inside frame • Tap to focus',
+                                            style: GoogleFonts.inter(fontSize: 11.5, color: Colors.white),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                    if (_focusPointNorm != null)
+                                      Positioned(
+                                        left: _focusPointNorm!.dx * constraints.maxWidth - 26,
+                                        top: _focusPointNorm!.dy * constraints.maxHeight - 26,
+                                        child: IgnorePointer(
+                                          child: Container(
+                                            width: 52,
+                                            height: 52,
+                                            decoration: BoxDecoration(
+                                              shape: BoxShape.circle,
+                                              border: Border.all(color: const Color(0xFF10B981), width: 2),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              );
+                            },
                           ),
               ),
               Container(
@@ -425,7 +664,7 @@ class _DeliveryInvoiceScanScreenState extends State<DeliveryInvoiceScanScreen> {
                         decoration: BoxDecoration(
                           shape: BoxShape.circle,
                           border: Border.all(color: Colors.white, width: 4),
-                          color: _isCapturing ? Colors.grey : const Color(0xFF0284C7),
+                          color: _isCapturing ? Colors.grey : const Color(0xFF10B981),
                         ),
                         child: _isCapturing
                             ? const Padding(
@@ -508,46 +747,57 @@ class _DeliveryInvoiceScanScreenState extends State<DeliveryInvoiceScanScreen> {
                   ),
                   const SizedBox(height: 12),
 
-                  // Document Processing Controls
+                  // CamScanner-Style Filter Strip
                   Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    padding: const EdgeInsets.all(12),
                     decoration: BoxDecoration(
                       color: Colors.white,
                       borderRadius: BorderRadius.circular(14),
                       border: Border.all(color: const Color(0xFFE2E8F0)),
                     ),
-                    child: Row(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Expanded(
-                          child: SwitchListTile(
-                            dense: true,
-                            contentPadding: EdgeInsets.zero,
-                            title: Text(
-                              isSi ? 'ස්වයංක්‍රීය Scan පිරිසිදු කිරීම' : 'Auto Edge & Shadow Clean',
-                              style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w600),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Text(
+                              isSi ? 'Scan පැහැදිලි කිරීමේ මාදිලිය' : 'Scan Filter Mode',
+                              style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.bold, color: AppTheme.textDark),
                             ),
-                            subtitle: Text(
-                              isSi ? 'අත්සන් සහ මුද්‍රා වෙනස් නොකර පැහැදිලි කරයි' : 'Preserves signatures & stamps intact',
+                            Text(
+                              isSi ? 'අත්සන් සහ මුද්‍රා සුරකී' : 'Preserves signatures & stamps',
                               style: GoogleFonts.inter(fontSize: 10.5, color: AppTheme.textMuted),
                             ),
-                            value: _enhanceReadability,
-                            onChanged: _isProcessing
-                                ? null
-                                : (v) {
-                                    setState(() => _enhanceReadability = v);
-                                    _reprocessAll();
-                                  },
-                          ),
+                          ],
                         ),
-                        IconButton(
-                          icon: const Icon(Icons.rotate_right_rounded, color: AppTheme.primaryBlue),
-                          tooltip: isSi ? '90° කරකවන්න' : 'Rotate 90°',
-                          onPressed: _isProcessing
-                              ? null
-                              : () {
-                                  setState(() => _quarterTurns = (_quarterTurns + 1) % 4);
-                                  _reprocessAll();
-                                },
+                        const SizedBox(height: 10),
+                        Row(
+                          children: [
+                            _buildFilterChip(
+                              mode: ScanFilterMode.enhance,
+                              icon: Icons.auto_fix_high_rounded,
+                              label: _filterLabel(ScanFilterMode.enhance, isSi),
+                            ),
+                            const SizedBox(width: 6),
+                            _buildFilterChip(
+                              mode: ScanFilterMode.bwCrisp,
+                              icon: Icons.contrast_rounded,
+                              label: _filterLabel(ScanFilterMode.bwCrisp, isSi),
+                            ),
+                            const SizedBox(width: 6),
+                            _buildFilterChip(
+                              mode: ScanFilterMode.lighten,
+                              icon: Icons.wb_sunny_outlined,
+                              label: _filterLabel(ScanFilterMode.lighten, isSi),
+                            ),
+                            const SizedBox(width: 6),
+                            _buildFilterChip(
+                              mode: ScanFilterMode.original,
+                              icon: Icons.image_outlined,
+                              label: _filterLabel(ScanFilterMode.original, isSi),
+                            ),
+                          ],
                         ),
                       ],
                     ),
@@ -570,8 +820,8 @@ class _DeliveryInvoiceScanScreenState extends State<DeliveryInvoiceScanScreen> {
                           Expanded(
                             child: Text(
                               isSi
-                                  ? 'ලේඛනයේ දාර හඳුනාගෙන පිරිසිදු කර OCR මඟින් ඉන්වොයිස් අංකය පරීක්ෂා කරමින්...'
-                                  : 'Detecting paper edges, straightening, cleaning shadows & verifying Invoice No via OCR...',
+                                  ? 'ලේඛනය පිරිසිදු කර පැහැදිලි කරමින් & OCR පරීක්ෂා කරමින්...'
+                                  : 'Straightening, cleaning shadows, enhancing dot-matrix text & verifying OCR...',
                               style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w600, color: const Color(0xFF1E40AF)),
                             ),
                           ),
@@ -654,7 +904,8 @@ class _DeliveryInvoiceScanScreenState extends State<DeliveryInvoiceScanScreen> {
                   const SizedBox(height: 12),
 
                   // Preview Pages
-                  ...List.generate(_cleanedPages.length, (i) {
+                  ...List.generate(_pages.length, (i) {
+                    final page = _pages[i];
                     return Container(
                       margin: const EdgeInsets.only(bottom: 12),
                       decoration: BoxDecoration(
@@ -670,31 +921,65 @@ class _DeliveryInvoiceScanScreenState extends State<DeliveryInvoiceScanScreen> {
                               mainAxisAlignment: MainAxisAlignment.spaceBetween,
                               children: [
                                 Text(
-                                  'Cleaned Scan Preview • Page ${i + 1}',
+                                  'Page ${i + 1} • ${_filterLabel(_filterMode, isSi)}',
                                   style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.bold),
                                 ),
-                                IconButton(
-                                  icon: const Icon(Icons.delete_outline, color: Color(0xFFDC2626), size: 20),
-                                  padding: EdgeInsets.zero,
-                                  constraints: const BoxConstraints(),
-                                  onPressed: () {
-                                    setState(() {
-                                      _rawPages.removeAt(i);
-                                      _cleanedPages.removeAt(i);
-                                      if (_cleanedPages.isEmpty) {
-                                        _ocrResult = null;
-                                        _showCameraView = true;
-                                      }
-                                    });
-                                    if (_cleanedPages.isNotEmpty) _runOcrVerification();
-                                  },
+                                Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    IconButton(
+                                      icon: const Icon(Icons.crop_rounded, color: AppTheme.primaryBlue, size: 20),
+                                      tooltip: isSi ? 'දාර නැවත සකසන්න' : 'Re-crop',
+                                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                                      constraints: const BoxConstraints(),
+                                      onPressed: _isProcessing ? null : () => _recropPage(i),
+                                    ),
+                                    IconButton(
+                                      icon: const Icon(Icons.rotate_right_rounded, color: AppTheme.primaryBlue, size: 20),
+                                      tooltip: isSi ? '90° කරකවන්න' : 'Rotate 90°',
+                                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                                      constraints: const BoxConstraints(),
+                                      onPressed: _isProcessing ? null : () => _rotatePage(i),
+                                    ),
+                                    IconButton(
+                                      icon: const Icon(Icons.zoom_in_rounded, color: Color(0xFF475569), size: 20),
+                                      tooltip: isSi ? 'විශාල කර බලන්න' : 'Zoom Inspect',
+                                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                                      constraints: const BoxConstraints(),
+                                      onPressed: () => _openFullScreenPreview(page.cleanedBytes, i + 1),
+                                    ),
+                                    IconButton(
+                                      icon: const Icon(Icons.delete_outline, color: Color(0xFFDC2626), size: 20),
+                                      padding: const EdgeInsets.only(left: 6),
+                                      constraints: const BoxConstraints(),
+                                      onPressed: _isProcessing
+                                          ? null
+                                          : () {
+                                              setState(() {
+                                                _pages.removeAt(i);
+                                                if (_pages.isEmpty) {
+                                                  _ocrResult = null;
+                                                  _showCameraView = true;
+                                                }
+                                              });
+                                              if (_pages.isNotEmpty) _runOcrVerification();
+                                            },
+                                    ),
+                                  ],
                                 ),
                               ],
                             ),
                           ),
-                          ClipRRect(
-                            borderRadius: const BorderRadius.vertical(bottom: Radius.circular(14)),
-                            child: Image.memory(_cleanedPages[i], fit: BoxFit.contain),
+                          GestureDetector(
+                            onTap: () => _openFullScreenPreview(page.cleanedBytes, i + 1),
+                            child: ClipRRect(
+                              borderRadius: const BorderRadius.vertical(bottom: Radius.circular(14)),
+                              child: Image.memory(
+                                page.cleanedBytes,
+                                fit: BoxFit.contain,
+                                gaplessPlayback: true,
+                              ),
+                            ),
                           ),
                         ],
                       ),
@@ -769,170 +1054,85 @@ class _DeliveryInvoiceScanScreenState extends State<DeliveryInvoiceScanScreen> {
       ),
     );
   }
-}
 
-class _CropResult {
-  final List<Offset> corners;
-  final int quarterTurns;
-  const _CropResult(this.corners, this.quarterTurns);
-}
-
-class _InteractiveCropScreen extends StatefulWidget {
-  final Uint8List rawBytes;
-  const _InteractiveCropScreen({required this.rawBytes});
-
-  @override
-  State<_InteractiveCropScreen> createState() => _InteractiveCropScreenState();
-}
-
-class _InteractiveCropScreenState extends State<_InteractiveCropScreen> {
-  List<Offset> _corners = [
-    const Offset(0.08, 0.12),
-    const Offset(0.92, 0.12),
-    const Offset(0.92, 0.88),
-    const Offset(0.08, 0.88),
-  ];
-  int _quarterTurns = 0;
-  int? _draggingIndex;
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: Colors.black,
-      appBar: AppBar(
-        backgroundColor: const Color(0xFF0F172A),
-        foregroundColor: Colors.white,
-        title: Text('Crop & Align', style: GoogleFonts.inter(fontSize: 16, fontWeight: FontWeight.bold)),
-        actions: [
-          TextButton(
-            onPressed: () {
-              setState(() {
-                _corners = const [
-                  Offset(0.02, 0.02),
-                  Offset(0.98, 0.02),
-                  Offset(0.98, 0.98),
-                  Offset(0.02, 0.98),
-                ];
-              });
-            },
-            child: const Text('All', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
-          ),
-        ],
-      ),
-      body: Column(
-        children: [
-          Expanded(
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                final w = constraints.maxWidth;
-                final h = constraints.maxHeight;
-                return GestureDetector(
-                  onPanStart: (details) {
-                    final pos = details.localPosition;
-                    int? bestIdx;
-                    double bestDist = 48.0;
-                    for (int i = 0; i < 4; i++) {
-                      final pt = Offset(_corners[i].dx * w, _corners[i].dy * h);
-                      final d = (pt - pos).distance;
-                      if (d < bestDist) {
-                        bestDist = d;
-                        bestIdx = i;
-                      }
-                    }
-                    setState(() => _draggingIndex = bestIdx);
-                  },
-                  onPanUpdate: (details) {
-                    if (_draggingIndex == null) return;
-                    final nx = (details.localPosition.dx / w).clamp(0.02, 0.98);
-                    final ny = (details.localPosition.dy / h).clamp(0.02, 0.98);
-                    setState(() {
-                      _corners[_draggingIndex!] = Offset(nx, ny);
-                    });
-                  },
-                  onPanEnd: (_) => setState(() => _draggingIndex = null),
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      RotatedBox(
-                        quarterTurns: _quarterTurns,
-                        child: Image.memory(widget.rawBytes, fit: BoxFit.contain),
-                      ),
-                      CustomPaint(
-                        painter: _CropOverlayPainter(_corners),
-                      ),
-                    ],
-                  ),
-                );
-              },
+  Widget _buildFilterChip({
+    required ScanFilterMode mode,
+    required IconData icon,
+    required String label,
+  }) {
+    final bool selected = _filterMode == mode;
+    return Expanded(
+      child: InkWell(
+        onTap: _isProcessing || _filterMode == mode ? null : () => _applyFilterModeToAllPages(mode),
+        borderRadius: BorderRadius.circular(10),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 160),
+          padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 4),
+          decoration: BoxDecoration(
+            color: selected ? const Color(0xFFECFDF5) : const Color(0xFFF8FAFC),
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(
+              color: selected ? const Color(0xFF10B981) : const Color(0xFFE2E8F0),
+              width: selected ? 1.6 : 1.0,
             ),
           ),
-          Container(
-            color: const Color(0xFF0F172A),
-            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                TextButton.icon(
-                  onPressed: () => setState(() => _quarterTurns = (_quarterTurns + 3) % 4),
-                  icon: const Icon(Icons.rotate_left, color: Colors.white),
-                  label: const Text('Left', style: TextStyle(color: Colors.white)),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                icon,
+                size: 18,
+                color: selected ? const Color(0xFF059669) : const Color(0xFF64748B),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.center,
+                style: GoogleFonts.inter(
+                  fontSize: 10.5,
+                  fontWeight: selected ? FontWeight.bold : FontWeight.w500,
+                  color: selected ? const Color(0xFF065F46) : const Color(0xFF475569),
                 ),
-                TextButton.icon(
-                  onPressed: () => setState(() => _quarterTurns = (_quarterTurns + 1) % 4),
-                  icon: const Icon(Icons.rotate_right, color: Colors.white),
-                  label: const Text('Right', style: TextStyle(color: Colors.white)),
-                ),
-                ElevatedButton.icon(
-                  onPressed: () => Navigator.pop(context, _CropResult(_corners, _quarterTurns)),
-                  icon: const Icon(Icons.arrow_forward),
-                  label: const Text('Next'),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFF10B981),
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-                  ),
-                ),
-              ],
-            ),
+              ),
+            ],
           ),
-        ],
+        ),
       ),
     );
   }
 }
 
-class _CropOverlayPainter extends CustomPainter {
-  final List<Offset> corners;
-  _CropOverlayPainter(this.corners);
+class _ViewfinderBracketsPainter extends CustomPainter {
+  const _ViewfinderBracketsPainter();
 
   @override
   void paint(Canvas canvas, Size size) {
-    final pts = corners.map((c) => Offset(c.dx * size.width, c.dy * size.height)).toList();
-    final linePaint = Paint()
-      ..color = const Color(0xFF10B981)
-      ..strokeWidth = 2.5
+    final marginX = size.width * 0.08;
+    final marginY = size.height * 0.10;
+    final rect = Rect.fromLTRB(marginX, marginY, size.width - marginX, size.height - marginY);
+    const len = 28.0;
+    final paint = Paint()
+      ..color = Colors.white.withValues(alpha: 0.78)
+      ..strokeWidth = 3.0
+      ..strokeCap = StrokeCap.round
       ..style = PaintingStyle.stroke;
 
-    final path = Path()
-      ..moveTo(pts[0].dx, pts[0].dy)
-      ..lineTo(pts[1].dx, pts[1].dy)
-      ..lineTo(pts[2].dx, pts[2].dy)
-      ..lineTo(pts[3].dx, pts[3].dy)
-      ..close();
-    canvas.drawPath(path, linePaint);
-
-    final handlePaint = Paint()..color = const Color(0xFF10B981);
-    final borderPaint = Paint()
-      ..color = Colors.white
-      ..strokeWidth = 2
-      ..style = PaintingStyle.stroke;
-
-    for (final pt in pts) {
-      canvas.drawCircle(pt, 10, handlePaint);
-      canvas.drawCircle(pt, 10, borderPaint);
-    }
+    // Top-left
+    canvas.drawLine(rect.topLeft, rect.topLeft + const Offset(len, 0), paint);
+    canvas.drawLine(rect.topLeft, rect.topLeft + const Offset(0, len), paint);
+    // Top-right
+    canvas.drawLine(rect.topRight, rect.topRight + const Offset(-len, 0), paint);
+    canvas.drawLine(rect.topRight, rect.topRight + const Offset(0, len), paint);
+    // Bottom-right
+    canvas.drawLine(rect.bottomRight, rect.bottomRight + const Offset(-len, 0), paint);
+    canvas.drawLine(rect.bottomRight, rect.bottomRight + const Offset(0, -len), paint);
+    // Bottom-left
+    canvas.drawLine(rect.bottomLeft, rect.bottomLeft + const Offset(len, 0), paint);
+    canvas.drawLine(rect.bottomLeft, rect.bottomLeft + const Offset(0, -len), paint);
   }
 
   @override
-  bool shouldRepaint(covariant _CropOverlayPainter oldDelegate) => true;
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }
