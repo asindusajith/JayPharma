@@ -533,79 +533,116 @@ class HeadOfficeDeliveryViewState extends State<HeadOfficeDeliveryView> {
   Widget _buildUploadTab(AppState appState, bool isSi) {
     final collectors = _availableCollectors(appState.allUsers);
     final parsed = _parsedSheet;
+    final isDesktop = MediaQuery.of(context).size.width >= 900;
 
     return SingleChildScrollView(
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: Colors.grey.shade200),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
+      padding: EdgeInsets.symmetric(
+        horizontal: isDesktop ? 28 : 16,
+        vertical: isDesktop ? 24 : 16,
+      ),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 1240),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                width: double.infinity,
+                padding: EdgeInsets.all(isDesktop ? 22 : 16),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: Colors.grey.shade200),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Container(
-                      padding: const EdgeInsets.all(10),
-                      decoration: BoxDecoration(
-                        color: AppTheme.primaryBlue.withValues(alpha: 0.1),
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: const Icon(Icons.upload_file, color: AppTheme.primaryBlue),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            isSi ? 'දෛනික ට්‍රක් පත්‍රය (Truck Sheet) උඩුගත කරන්න' : 'Upload Daily Truck Sheet',
-                            style: GoogleFonts.inter(fontSize: 15, fontWeight: FontWeight.bold, color: AppTheme.textDark),
+                    Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: AppTheme.primaryBlue.withValues(alpha: 0.1),
+                            borderRadius: BorderRadius.circular(10),
                           ),
-                          const SizedBox(height: 2),
-                          Text(
-                            isSi
-                                ? 'PDF (Google Sheets Truck Sheet), Excel (.xlsx) හෝ .csv ගොනු තෝරන්න.'
-                                : 'Supports Jay Pharma PDF truck sheets, Excel (.xlsx), and .csv files.',
-                            style: GoogleFonts.inter(fontSize: 12, color: AppTheme.textMuted),
+                          child: const Icon(Icons.upload_file, color: AppTheme.primaryBlue),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                isSi ? 'දෛනික ට්‍රක් පත්‍රය (Truck Sheet) උඩුගත කරන්න' : 'Upload Daily Truck Sheet',
+                                style: GoogleFonts.inter(
+                                  fontSize: isDesktop ? 17 : 15,
+                                  fontWeight: FontWeight.bold,
+                                  color: AppTheme.textDark,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                isSi
+                                    ? 'PDF (Google Sheets Truck Sheet), Excel (.xlsx) හෝ .csv ගොනු තෝරන්න.'
+                                    : 'Supports Jay Pharma PDF truck sheets, Excel (.xlsx), and .csv files.',
+                                style: GoogleFonts.inter(fontSize: 12.5, color: AppTheme.textMuted),
+                              ),
+                            ],
+                          ),
+                        ),
+                        if (isDesktop) ...[
+                          const SizedBox(width: 16),
+                          ElevatedButton.icon(
+                            onPressed: _isParsing ? null : _pickAndParseTruckSheet,
+                            icon: _isParsing
+                                ? const SizedBox(
+                                    width: 18,
+                                    height: 18,
+                                    child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                                  )
+                                : const Icon(Icons.folder_open),
+                            label: Text(
+                              _isParsing
+                                  ? (isSi ? 'පත්‍රය කියවමින් පවතී...' : 'Parsing Truck Sheet...')
+                                  : (isSi ? 'Truck Sheet ගොනුව තෝරන්න' : 'Select Truck Sheet File'),
+                            ),
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: AppTheme.primaryBlue,
+                              foregroundColor: Colors.white,
+                              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 15),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                            ),
                           ),
                         ],
+                      ],
+                    ),
+                    if (!isDesktop) ...[
+                      const SizedBox(height: 14),
+                      SizedBox(
+                        width: double.infinity,
+                        child: ElevatedButton.icon(
+                          onPressed: _isParsing ? null : _pickAndParseTruckSheet,
+                          icon: _isParsing
+                              ? const SizedBox(
+                                  width: 18,
+                                  height: 18,
+                                  child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                                )
+                              : const Icon(Icons.folder_open),
+                          label: Text(
+                            _isParsing
+                                ? (isSi ? 'පත්‍රය කියවමින් පවතී...' : 'Parsing Truck Sheet...')
+                                : (isSi ? 'Truck Sheet ගොනුව තෝරන්න' : 'Select Truck Sheet File'),
+                          ),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: AppTheme.primaryBlue,
+                            foregroundColor: Colors.white,
+                            padding: const EdgeInsets.symmetric(vertical: 14),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                          ),
+                        ),
                       ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 14),
-                SizedBox(
-                  width: double.infinity,
-                  child: ElevatedButton.icon(
-                    onPressed: _isParsing ? null : _pickAndParseTruckSheet,
-                    icon: _isParsing
-                        ? const SizedBox(
-                            width: 18,
-                            height: 18,
-                            child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                          )
-                        : const Icon(Icons.folder_open),
-                    label: Text(
-                      _isParsing
-                          ? (isSi ? 'පත්‍රය කියවමින් පවතී...' : 'Parsing Truck Sheet...')
-                          : (isSi ? 'Truck Sheet ගොනුව තෝරන්න' : 'Select Truck Sheet File'),
-                    ),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: AppTheme.primaryBlue,
-                      foregroundColor: Colors.white,
-                      padding: const EdgeInsets.symmetric(vertical: 14),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                    ),
-                  ),
-                ),
+                    ],
                 if (_isParsing) ...[
                   const SizedBox(height: 12),
                   Container(
@@ -861,6 +898,8 @@ class HeadOfficeDeliveryViewState extends State<HeadOfficeDeliveryView> {
           ],
         ],
       ),
+    ),
+  ),
     );
   }
 
@@ -869,12 +908,19 @@ class HeadOfficeDeliveryViewState extends State<HeadOfficeDeliveryView> {
     final displayedItems = _onlyManualPending
         ? _items.where((i) => i.isPendingManualVerification).toList()
         : _items;
+    final isDesktop = MediaQuery.of(context).size.width >= 900;
 
     return RefreshIndicator(
       onRefresh: refreshReconciliation,
-      child: ListView(
-        padding: const EdgeInsets.all(14),
-        children: [
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 1240),
+          child: ListView(
+            padding: EdgeInsets.symmetric(
+              horizontal: isDesktop ? 28 : 14,
+              vertical: isDesktop ? 24 : 14,
+            ),
+            children: [
           // Search & Date / Collector Filters
           Row(
             children: [
@@ -1035,6 +1081,8 @@ class HeadOfficeDeliveryViewState extends State<HeadOfficeDeliveryView> {
           else
             ...displayedItems.map((item) => _buildAssignmentCard(item, isSi)),
         ],
+      ),
+        ),
       ),
     );
   }

@@ -31,6 +31,10 @@ class _HomeScreenState extends State<HomeScreen> {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final appState = Provider.of<AppState>(context, listen: false);
+      if (appState.isOffice) {
+        appState.fetchAllUsers();
+        return;
+      }
       appState.fetchRealtimeReceipts();
       appState.fetchRealtimeCustomers();
       appState.fetchAllUsers();
@@ -52,6 +56,19 @@ class _HomeScreenState extends State<HomeScreen> {
     final appState = Provider.of<AppState>(context);
     final lang = appState.currentLanguage;
     final isSi = lang == 'si';
+
+    // Office users only have access to the PC-optimized Delivery Management module
+    if (appState.isOffice) {
+      return PopScope(
+        canPop: false,
+        onPopInvokedWithResult: (didPop, result) {},
+        child: DeliveryManagementScreen(
+          isStandaloneHome: true,
+          onSignOut: () => _confirmLogout(context, appState, lang),
+        ),
+      );
+    }
+
     final currency = NumberFormat('#,##0.00', 'en_US');
 
     final todaySummary = appState.calculateDayEndSummary(DateTime.now());

@@ -4,7 +4,7 @@ class AppUser {
   final String fullName;
   final String phone;
   final String branch;
-  final String accessLevel; // 'Admin', 'Manager', 'Collector'
+  final String accessLevel; // 'Admin', 'Supervisor', 'Collector', 'Office'
   final String assignedLocations; // 'ALL' or comma-separated list e.g. 'Kandy, Matale'
   final String? managerId; // Assigned Manager's CollectorId for Collectors
   final String? managerName; // Assigned Manager's Full Name
@@ -29,6 +29,7 @@ class AppUser {
   bool get isSupervisor => (accessLevel.toLowerCase() == 'supervisor' || accessLevel.toLowerCase() == 'manager') && !isAdmin;
   bool get isManager => isSupervisor || isAdmin;
   bool get isCollector => accessLevel.toLowerCase() == 'collector';
+  bool get isOffice => accessLevel.toLowerCase() == 'office';
 
   bool get hasAllLocations {
     final clean = assignedLocations.trim().toUpperCase();

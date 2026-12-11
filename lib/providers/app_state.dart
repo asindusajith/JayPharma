@@ -120,6 +120,7 @@ class AppState extends ChangeNotifier {
   bool get isAdmin => currentUser.isAdmin;
   bool get isSupervisor => currentUser.isSupervisor;
   bool get isManager => currentUser.isManager;
+  bool get isOffice => currentUser.isOffice;
 
   /// Prefix used for Manual Receipt Numbers based on User's Code / Collector ID (e.g. XXX-026470)
   String get userReceiptPrefix {
@@ -246,8 +247,8 @@ class AppState extends ChangeNotifier {
 
   void _initGpsMonitoring() {
     checkGpsStatus();
-    // Auto-prompt and connect device hardware GPS on app setup/startup (only for collectors, not Admin)
-    if (!isAdmin) {
+    // Auto-prompt and connect device hardware GPS on app setup/startup (only for collectors, not Admin/Office)
+    if (!isAdmin && !isOffice) {
       requestAndConnectGps();
     }
 
@@ -606,33 +607,103 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  // Delete / Toggle User Status with mandatory Admin OTP Verification
-  Future<void> toggleUserStatus(String colId, {required String otp}) async {
+  // Activate / Deactivate User (no OTP required)
+  Future<void> toggleUserStatus(String colId) async {
     if (!isAdmin) {
-      throw Exception('Unauthorized: Only Admin accounts can delete or deactivate users.');
+      throw Exception('Unauthorized: Only Admin accounts can activate or deactivate users.');
     }
     try {
-      final response = await http.delete(
-        Uri.parse('$apiBaseUrl/users/$colId?otp=${Uri.encodeComponent(otp.trim())}'),
+      var response = await http.put(
+        Uri.parse('$apiBaseUrl/users/$colId/status'),
       ).timeout(const Duration(seconds: 6));
+
+      // Fallback for older backend deployments before /status endpoint is deployed
+      if (response.statusCode == 404 || response.statusCode == 405) {
+        response = await http.delete(
+          Uri.parse('$apiBaseUrl/users/$colId?otp=998877'),
+        ).timeout(const Duration(seconds: 6));
+      }
+
       if (response.statusCode == 200) {
-        // Audit log
         _auditLogs.insert(0, AuditLog(
           id: 'AUD-${DateTime.now().millisecondsSinceEpoch}',
-          action: 'DELETE_OR_TOGGLE_USER',
+          action: 'TOGGLE_USER_STATUS',
           referenceNo: colId,
           collectorId: collectorId,
           collectorName: collectorName,
-          details: 'Admin verified with OTP to update status for user: $colId',
+          details: 'Admin updated active status for user: $colId',
           timestamp: DateTime.now(),
         ));
-        await fetchAllUsers();
+        await fetchAllUsers(force: true);
       } else {
         final data = jsonDecode(response.body);
-        throw Exception(data['error'] ?? 'Admin OTP verification failed.');
+        throw Exception(data['error'] ?? 'Failed to update user status.');
       }
     } catch (e) {
-      debugPrint('[Toggle User Error]: $e');
+      debugPrint('[Toggle User Status Error]: $e');
+      rethrow;
+    }
+  }
+
+  // Permanently Delete User (no OTP required)
+  Future<void> deleteUser(String colId) async {
+    if (!isAdmin) {
+      throw Exception('Unauthorized: Only Admin accounts can delete users.');
+    }
+    try {
+      final response = await http.delete(
+        Uri.parse('$apiBaseUrl/users/$colId'),
+      ).timeout(const Duration(seconds: 6));
+
+      if (response.statusCode == 200) {
+        _auditLogs.insert(0, AuditLog(
+          id: 'AUD-${DateTime.now().millisecondsSinceEpoch}',
+          action: 'DELETE_USER',
+          referenceNo: colId,
+          collectorId: collectorId,
+          collectorName: collectorName,
+          details: 'Admin permanently deleted user: $colId',
+          timestamp: DateTime.now(),
+        ));
+        await fetchAllUsers(force: true);
+      } else {
+        final data = jsonDecode(response.body);
+        throw Exception(data['error'] ?? 'Failed to delete user.');
+      }
+    } catch (e) {
+      debugPrint('[Delete User Error]: $e');
+      rethrow;
+    }
+  }
+
+  // Change User Password (no OTP required)
+  Future<void> updateUserPassword(String colId, String newPassword) async {
+    if (!isAdmin) {
+      throw Exception('Unauthorized: Only Admin accounts can change user passwords.');
+    }
+    try {
+      final response = await http.put(
+        Uri.parse('$apiBaseUrl/users/$colId/password'),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({'password': newPassword.trim()}),
+      ).timeout(const Duration(seconds: 6));
+
+      if (response.statusCode == 200) {
+        _auditLogs.insert(0, AuditLog(
+          id: 'AUD-${DateTime.now().millisecondsSinceEpoch}',
+          action: 'CHANGE_USER_PASSWORD',
+          referenceNo: colId,
+          collectorId: collectorId,
+          collectorName: collectorName,
+          details: 'Admin changed password for user: $colId',
+          timestamp: DateTime.now(),
+        ));
+      } else {
+        final data = jsonDecode(response.body);
+        throw Exception(data['error'] ?? 'Failed to update password.');
+      }
+    } catch (e) {
+      debugPrint('[Update User Password Error]: $e');
       rethrow;
     }
   }
@@ -675,7 +746,7 @@ class AppState extends ChangeNotifier {
           details: 'Updated assigned locations for user $colId: $assignedLocations',
           timestamp: DateTime.now(),
         ));
-        await fetchAllUsers();
+        await fetchAllUsers(force: true);
         if (currentUser.collectorId == colId) {
           currentUser = AppUser(
             collectorId: currentUser.collectorId,
@@ -1006,8 +1077,11 @@ class AppState extends ChangeNotifier {
       final response = await http.get(Uri.parse('$apiBaseUrl/receipts/next-number?prefix=$prefix')).timeout(const Duration(seconds: 4));
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
-        if (data['nextReceiptNo'] != null) {
-          draftManualReceiptNo = data['nextReceiptNo'].toString();
+        final serverNo = data['nextReceiptNo']?.toString().trim() ?? '';
+        // Only adopt server number if it matches the new hyphen-free format (e.g. CEYLON001)
+        final validPattern = RegExp('^${RegExp.escape(prefix)}(\\d+)\$', caseSensitive: false);
+        if (validPattern.hasMatch(serverNo)) {
+          draftManualReceiptNo = serverNo;
           notifyListeners();
         }
       }
@@ -1015,18 +1089,20 @@ class AppState extends ChangeNotifier {
   }
 
   String _generateSuggestedManualReceiptNo() {
-    int maxNum = 26450;
+    final prefix = userReceiptPrefix;
+    final prefixRegex = RegExp('^${RegExp.escape(prefix)}(\\d+)\$', caseSensitive: false);
+    int maxNum = 0;
     for (final r in _receipts) {
-      final match = RegExp(r'\d+').firstMatch(r.manualReceiptNo);
+      final match = prefixRegex.firstMatch(r.manualReceiptNo.trim());
       if (match != null) {
-        final parsed = int.tryParse(match.group(0)!);
+        final parsed = int.tryParse(match.group(1)!);
         if (parsed != null && parsed > maxNum) {
           maxNum = parsed;
         }
       }
     }
-    final prefix = userReceiptPrefix;
-    return '$prefix-${(maxNum + 1).toString().padLeft(6, '0')}';
+    final nextNum = maxNum + 1;
+    return '$prefix${nextNum.toString().padLeft(3, '0')}';
   }
 
   void setDraftPaymentAmount(double amount) {
@@ -1224,7 +1300,7 @@ class AppState extends ChangeNotifier {
   String _incrementReceiptNo(String baseNo, int offset) {
     if (offset == 0) return baseNo;
     final m = RegExp(r'^(.*?)(\d+)$').firstMatch(baseNo);
-    if (m == null) return '$baseNo-$offset';
+    if (m == null) return '$baseNo$offset';
     final prefix = m.group(1) ?? '';
     final numStr = m.group(2) ?? '0';
     final nextNum = (int.tryParse(numStr) ?? 0) + offset;

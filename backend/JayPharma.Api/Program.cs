@@ -531,34 +531,76 @@ app.MapPost("/api/users/request-delete-otp", async (IMemoryCache cache) =>
     return Results.Ok(new { success = true, validityMinutes = 5 });
 });
 
-app.MapDelete("/api/users/{id}", async (string id, string? otp, IMemoryCache cache) =>
+// Permanently delete a user (no OTP required)
+app.MapDelete("/api/users/{id}", async (string id, IMemoryCache cache) =>
 {
-    string cleanOtp = otp?.Trim() ?? "";
-    bool isValid = cleanOtp == "998877";
-    if (!isValid && cache.TryGetValue("ADMIN_DELETE_OTP", out string? cachedOtp) && cachedOtp == cleanOtp)
+    using var conn = new SqlConnection(connectionString);
+    await conn.OpenAsync();
+
+    // Unlink any collectors referencing this user as their supervisor/manager
+    using (var unlinkCmd = conn.CreateCommand())
     {
-        isValid = true;
-    }
-    if (!isValid && cache.TryGetValue("LAST_OTP", out string? lastOtp) && lastOtp == cleanOtp)
-    {
-        isValid = true;
+        unlinkCmd.CommandText = "UPDATE Collectors SET ManagerId = NULL WHERE ManagerId = @id";
+        unlinkCmd.Parameters.AddWithValue("@id", id);
+        await unlinkCmd.ExecuteNonQueryAsync();
     }
 
-    if (!isValid)
+    using var cmd = conn.CreateCommand();
+    cmd.CommandText = "DELETE FROM Collectors WHERE CollectorId = @id";
+    cmd.Parameters.AddWithValue("@id", id);
+    int affected = await cmd.ExecuteNonQueryAsync();
+
+    if (affected == 0)
     {
-        return Results.BadRequest(new { success = false, error = "Admin OTP verification is required to delete or deactivate a user." });
+        return Results.NotFound(new { success = false, error = "User not found." });
     }
 
+    cache.Remove("users_all");
+    return Results.Ok(new { success = true, message = "User deleted successfully." });
+});
+
+// Activate / Deactivate a user (no OTP required)
+app.MapPut("/api/users/{id}/status", async (string id, IMemoryCache cache) =>
+{
     using var conn = new SqlConnection(connectionString);
     await conn.OpenAsync();
     using var cmd = conn.CreateCommand();
     cmd.CommandText = "UPDATE Collectors SET IsActive = CASE WHEN IsActive = 1 THEN 0 ELSE 1 END WHERE CollectorId = @id";
     cmd.Parameters.AddWithValue("@id", id);
-    await cmd.ExecuteNonQueryAsync();
+    int affected = await cmd.ExecuteNonQueryAsync();
+
+    if (affected == 0)
+    {
+        return Results.NotFound(new { success = false, error = "User not found." });
+    }
 
     cache.Remove("users_all");
-    cache.Remove("ADMIN_DELETE_OTP");
-    return Results.Ok(new { success = true });
+    return Results.Ok(new { success = true, message = "User status updated successfully." });
+});
+
+// Change user password (no OTP required)
+app.MapPut("/api/users/{id}/password", async (string id, UpdatePasswordRequest req, IMemoryCache cache) =>
+{
+    if (string.IsNullOrWhiteSpace(req.Password) || req.Password.Trim().Length < 4)
+    {
+        return Results.BadRequest(new { success = false, error = "Password must be at least 4 characters." });
+    }
+
+    using var conn = new SqlConnection(connectionString);
+    await conn.OpenAsync();
+    using var cmd = conn.CreateCommand();
+    cmd.CommandText = "UPDATE Collectors SET PasswordHash = @p WHERE CollectorId = @id";
+    cmd.Parameters.AddWithValue("@p", req.Password.Trim());
+    cmd.Parameters.AddWithValue("@id", id);
+    int affected = await cmd.ExecuteNonQueryAsync();
+
+    if (affected == 0)
+    {
+        return Results.NotFound(new { success = false, error = "User not found." });
+    }
+
+    cache.Remove("users_all");
+    return Results.Ok(new { success = true, message = "Password updated successfully." });
 });
 
 app.MapPut("/api/users/{id}/manager", async (string id, UpdateManagerRequest req, IMemoryCache cache) =>
@@ -1048,7 +1090,8 @@ app.MapGet("/api/receipts/next-number", async (string? prefix) =>
     if (p.StartsWith("COL-") && p.Length > 4) p = p.Substring(4).Trim();
     if (string.IsNullOrWhiteSpace(p)) p = "MR";
 
-    int maxNum = 26450;
+    int maxNum = 0;
+    var prefixRegex = new Regex($@"^{Regex.Escape(p)}(\d+)$", RegexOptions.IgnoreCase);
     try
     {
         using var conn = new SqlConnection(connectionString);
@@ -1058,8 +1101,9 @@ app.MapGet("/api/receipts/next-number", async (string? prefix) =>
         using var reader = await cmd.ExecuteReaderAsync();
         while (await reader.ReadAsync())
         {
-            var match = Regex.Match(reader["ManualReceiptNo"].ToString() ?? "", @"\d+");
-            if (match.Success && int.TryParse(match.Value, out int n) && n > maxNum)
+            var raw = (reader["ManualReceiptNo"].ToString() ?? "").Trim();
+            var match = prefixRegex.Match(raw);
+            if (match.Success && int.TryParse(match.Groups[1].Value, out int n) && n > maxNum)
                 maxNum = n;
         }
     }
@@ -1075,15 +1119,16 @@ app.MapGet("/api/receipts/next-number", async (string? prefix) =>
         using var erpReader = await erpCmd.ExecuteReaderAsync();
         while (await erpReader.ReadAsync())
         {
-            var match = Regex.Match(erpReader["Other1"].ToString() ?? "", @"\d+");
-            if (match.Success && int.TryParse(match.Value, out int n) && n > maxNum)
+            var raw = (erpReader["Other1"].ToString() ?? "").Trim();
+            var match = prefixRegex.Match(raw);
+            if (match.Success && int.TryParse(match.Groups[1].Value, out int n) && n > maxNum)
                 maxNum = n;
         }
     }
     catch { }
 
     int nextNum = maxNum + 1;
-    string formatted = $"{p}-{nextNum.ToString().PadLeft(6, '0')}";
+    string formatted = $"{p}{nextNum.ToString().PadLeft(3, '0')}";
     return Results.Ok(new { nextReceiptNo = formatted });
 });
 
@@ -1337,10 +1382,13 @@ app.MapPost("/api/receipts", async (CreateReceiptDto dto, IMemoryCache cache) =>
                         : "Galle Road, Colombo 03, Western Province, Sri Lanka"));
             if (resolvedLocation.Length > 250) resolvedLocation = resolvedLocation.Substring(0, 250);
 
-            // ChequeBranch or location fallback
-            string resolvedBranch = !string.IsNullOrWhiteSpace(dto.Branch) 
-                ? dto.Branch.Trim() 
-                : (resolvedLocation.Length > 100 ? resolvedLocation.Substring(0, 100) : resolvedLocation);
+            // ChequeBranch: only populated for Cheque payments; empty for Cash payments
+            bool isChequePayment = string.Equals(dto.PaymentMethod?.Trim(), "cheque", StringComparison.OrdinalIgnoreCase);
+            string resolvedBranch = isChequePayment
+                ? (!string.IsNullOrWhiteSpace(dto.Branch)
+                    ? dto.Branch.Trim()
+                    : (resolvedLocation.Length > 100 ? resolvedLocation.Substring(0, 100) : resolvedLocation))
+                : "";
 
             if (dto.AllocatedInvoices != null && dto.AllocatedInvoices.Count > 0)
             {
@@ -1548,9 +1596,13 @@ app.MapPost("/api/receipts/resync-to-erp", async () =>
                 : (r.Latitude != 0 && r.Longitude != 0 ? $"GPS: {r.Latitude:F6}, {r.Longitude:F6}" : "Jay Pharma");
             if (resolvedLocation.Length > 250) resolvedLocation = resolvedLocation.Substring(0, 250);
 
-            string resolvedBranch = !string.IsNullOrWhiteSpace(r.Branch) 
-                ? r.Branch.Trim() 
-                : (resolvedLocation.Length > 100 ? resolvedLocation.Substring(0, 100) : resolvedLocation);
+            // ChequeBranch: only populated for Cheque payments; empty for Cash payments
+            bool isChequePayment = string.Equals(r.PaymentMethod?.Trim(), "cheque", StringComparison.OrdinalIgnoreCase);
+            string resolvedBranch = isChequePayment
+                ? (!string.IsNullOrWhiteSpace(r.Branch)
+                    ? r.Branch.Trim()
+                    : (resolvedLocation.Length > 100 ? resolvedLocation.Substring(0, 100) : resolvedLocation))
+                : "";
 
             if (invs.Count > 0)
             {
@@ -4196,6 +4248,10 @@ record CreateUserRequest(
     string? AccessLevel,
     string? AssignedLocations,
     string? ManagerId = null
+);
+
+record UpdatePasswordRequest(
+    string Password
 );
 
 record UpdateLocationsRequest(

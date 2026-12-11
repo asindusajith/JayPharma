@@ -17,6 +17,7 @@ class UserManagementScreen extends StatefulWidget {
 class _UserManagementScreenState extends State<UserManagementScreen> {
   final TextEditingController _searchController = TextEditingController();
   String _searchFilter = '';
+  String? _expandedUserId;
 
   @override
   void dispose() {
@@ -261,6 +262,11 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
         roleTextColor = const Color(0xFF1D4ED8);
         roleBorderColor = const Color(0xFFBFDBFE);
         break;
+      case 'office':
+        roleBgColor = const Color(0xFFE0F2FE);
+        roleTextColor = const Color(0xFF0369A1);
+        roleBorderColor = const Color(0xFFBAE6FD);
+        break;
       case 'collector':
       default:
         roleBgColor = const Color(0xFFECFDF5);
@@ -275,120 +281,152 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
 
     final lang = appState.currentLanguage;
     final isSi = lang == 'si';
+    final isExpanded = _expandedUserId == user.collectorId;
 
-    return Container(
-      padding: const EdgeInsets.all(14),
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 200),
+      curve: Curves.easeInOut,
       decoration: BoxDecoration(
         color: Colors.white,
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: user.isActive ? const Color(0xFFE2E8F0) : const Color(0xFFCBD5E1)),
+        border: Border.all(
+          color: isExpanded
+              ? const Color(0xFF4F46E5)
+              : (user.isActive ? const Color(0xFFE2E8F0) : const Color(0xFFCBD5E1)),
+          width: isExpanded ? 1.4 : 1.0,
+        ),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withValues(alpha: 0.02),
-            blurRadius: 6,
-            offset: const Offset(0, 1),
+            color: Colors.black.withValues(alpha: isExpanded ? 0.06 : 0.02),
+            blurRadius: isExpanded ? 10 : 6,
+            offset: const Offset(0, 2),
           ),
         ],
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              CircleAvatar(
-                radius: 19,
-                backgroundColor: roleBgColor,
-                child: Text(
-                  initials,
-                  style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.bold, color: roleTextColor),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
+          InkWell(
+            onTap: () {
+              setState(() {
+                _expandedUserId = isExpanded ? null : user.collectorId;
+              });
+            },
+            borderRadius: BorderRadius.circular(14),
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Row(
+                children: [
+                  CircleAvatar(
+                    radius: 19,
+                    backgroundColor: roleBgColor,
+                    child: Text(
+                      initials,
+                      style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.bold, color: roleTextColor),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Flexible(
-                          child: Text(
-                            user.fullName.isNotEmpty ? user.fullName : user.username,
-                            style: GoogleFonts.inter(
-                              fontSize: 13.5,
-                              fontWeight: FontWeight.bold,
-                              color: user.isActive ? AppTheme.textDark : AppTheme.textMuted,
+                        Row(
+                          children: [
+                            Flexible(
+                              child: Text(
+                                user.fullName.isNotEmpty ? user.fullName : user.username,
+                                style: GoogleFonts.inter(
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.bold,
+                                  color: user.isActive ? AppTheme.textDark : AppTheme.textMuted,
+                                ),
+                                overflow: TextOverflow.ellipsis,
+                              ),
                             ),
-                            overflow: TextOverflow.ellipsis,
+                            const SizedBox(width: 6),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: roleBgColor,
+                                borderRadius: BorderRadius.circular(6),
+                                border: Border.all(color: roleBorderColor, width: 0.8),
+                              ),
+                              child: Text(
+                                isSi
+                                    ? (user.isAdmin
+                                        ? 'පරිපාලක'
+                                        : user.isSupervisor
+                                            ? 'සුපර්වයිසර්'
+                                            : user.isOffice
+                                                ? 'කාර්යාලය (Office)'
+                                                : 'එකතුකරන්නා')
+                                    : (user.isSupervisor
+                                        ? 'Supervisor'
+                                        : user.isOffice
+                                            ? 'Office'
+                                            : user.accessLevel),
+                                style: GoogleFonts.inter(fontSize: 9.5, fontWeight: FontWeight.bold, color: roleTextColor),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          'ID: ${user.collectorId} • @${user.username}${user.phone.isNotEmpty ? ' • 📞 ${user.phone}' : ''}',
+                          style: GoogleFonts.inter(fontSize: 11, color: AppTheme.textMuted),
+                        ),
+                      ],
+                    ),
+                  ),
+                  // Status Badge
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: user.isActive ? const Color(0xFFDCFCE7) : const Color(0xFFF1F5F9),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: user.isActive ? const Color(0xFF86EFAC) : const Color(0xFFCBD5E1)),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Container(
+                          width: 6,
+                          height: 6,
+                          decoration: BoxDecoration(
+                            color: user.isActive ? const Color(0xFF16A34A) : Colors.grey,
+                            shape: BoxShape.circle,
                           ),
                         ),
-                        const SizedBox(width: 6),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                          decoration: BoxDecoration(
-                            color: roleBgColor,
-                            borderRadius: BorderRadius.circular(6),
-                            border: Border.all(color: roleBorderColor, width: 0.8),
-                          ),
-                          child: Text(
-                            isSi
-                                ? (user.isAdmin
-                                    ? 'පරිපාලක'
-                                    : user.isSupervisor
-                                        ? 'සුපර්වයිසර්'
-                                        : 'එකතුකරන්නා')
-                                : (user.isSupervisor ? 'Supervisor' : user.accessLevel),
-                            style: GoogleFonts.inter(fontSize: 9.5, fontWeight: FontWeight.bold, color: roleTextColor),
+                        const SizedBox(width: 5),
+                        Text(
+                          user.isActive ? LocalizationService.tr('active', lang: lang) : LocalizationService.tr('disabled', lang: lang),
+                          style: GoogleFonts.inter(
+                            fontSize: 10,
+                            fontWeight: FontWeight.bold,
+                            color: user.isActive ? const Color(0xFF15803D) : AppTheme.textMuted,
                           ),
                         ),
                       ],
                     ),
-                    const SizedBox(height: 2),
-                    Text(
-                      'ID: ${user.collectorId} • @${user.username}${user.phone.isNotEmpty ? ' • 📞 ${user.phone}' : ''}',
-                      style: GoogleFonts.inter(fontSize: 11, color: AppTheme.textMuted),
-                    ),
-                  ],
-                ),
-              ),
-              // Status Badge / Toggle
-              InkWell(
-                onTap: () => _confirmToggleUser(context, user, appState),
-                borderRadius: BorderRadius.circular(16),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: user.isActive ? const Color(0xFFDCFCE7) : const Color(0xFFF1F5F9),
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: user.isActive ? const Color(0xFF86EFAC) : const Color(0xFFCBD5E1)),
                   ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Container(
-                        width: 6,
-                        height: 6,
-                        decoration: BoxDecoration(
-                          color: user.isActive ? const Color(0xFF16A34A) : Colors.grey,
-                          shape: BoxShape.circle,
-                        ),
-                      ),
-                      const SizedBox(width: 5),
-                      Text(
-                        user.isActive ? LocalizationService.tr('active', lang: lang) : LocalizationService.tr('disabled', lang: lang),
-                        style: GoogleFonts.inter(
-                          fontSize: 10,
-                          fontWeight: FontWeight.bold,
-                          color: user.isActive ? const Color(0xFF15803D) : AppTheme.textMuted,
-                        ),
-                      ),
-                    ],
+                  const SizedBox(width: 4),
+                  Icon(
+                    isExpanded ? Icons.keyboard_arrow_up_rounded : Icons.keyboard_arrow_down_rounded,
+                    size: 18,
+                    color: AppTheme.textMuted,
                   ),
-                ),
+                ],
               ),
-            ],
+            ),
           ),
-          const SizedBox(height: 10),
-          // Assigned Locations Chip with Edit Action
+          if (isExpanded) ...[
+            const Divider(height: 1, color: Color(0xFFE2E8F0)),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 10, 14, 14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  // Assigned Locations Chip with Edit Action
           InkWell(
             onTap: () => _showEditLocationsDialog(context, user, appState),
             borderRadius: BorderRadius.circular(8),
@@ -559,6 +597,71 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
               },
             ),
           ],
+                  if (appState.isAdmin) ...[
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        OutlinedButton.icon(
+                          onPressed: () => _showChangePasswordDialog(context, user, appState),
+                          icon: const Icon(Icons.lock_reset_rounded, size: 15),
+                          label: Text(
+                            isSi ? 'මුරපදය වෙනස් කරන්න' : 'Change Password',
+                            style: GoogleFonts.inter(fontSize: 11.5, fontWeight: FontWeight.w600),
+                          ),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: const Color(0xFF4F46E5),
+                            side: const BorderSide(color: Color(0xFFC7D2FE)),
+                            backgroundColor: const Color(0xFFEEF2FF),
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                          ),
+                        ),
+                        OutlinedButton.icon(
+                          onPressed: () => _confirmToggleUser(context, user, appState),
+                          icon: Icon(
+                            user.isActive ? Icons.block_rounded : Icons.check_circle_outline_rounded,
+                            size: 15,
+                          ),
+                          label: Text(
+                            user.isActive
+                                ? (isSi ? 'අක්‍රිය කරන්න' : 'Deactivate')
+                                : (isSi ? 'සක්‍රිය කරන්න' : 'Activate'),
+                            style: GoogleFonts.inter(fontSize: 11.5, fontWeight: FontWeight.w600),
+                          ),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: user.isActive ? const Color(0xFFB45309) : const Color(0xFF15803D),
+                            side: BorderSide(
+                              color: user.isActive ? const Color(0xFFFDE68A) : const Color(0xFFBBF7D0),
+                            ),
+                            backgroundColor: user.isActive ? const Color(0xFFFFFBEB) : const Color(0xFFF0FDF4),
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                          ),
+                        ),
+                        OutlinedButton.icon(
+                          onPressed: () => _confirmDeleteUser(context, user, appState),
+                          icon: const Icon(Icons.delete_outline_rounded, size: 15),
+                          label: Text(
+                            isSi ? 'මකන්න' : 'Delete',
+                            style: GoogleFonts.inter(fontSize: 11.5, fontWeight: FontWeight.w600),
+                          ),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: const Color(0xFFDC2626),
+                            side: const BorderSide(color: Color(0xFFFECACA)),
+                            backgroundColor: const Color(0xFFFEF2F2),
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
         ],
       ),
     );
@@ -671,13 +774,318 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
       return;
     }
 
-    // 2. Admin account authorized -> prompt for Admin OTP Verification
+    // 2. Admin account authorized -> direct confirmation dialog (NO OTP)
+    final isDeactivating = user.isActive;
     showDialog(
       context: context,
-      barrierDismissible: false,
-      builder: (ctx) => _AdminOtpVerificationDialog(
-        user: user,
-        appState: appState,
+      builder: (ctx) {
+        bool isSubmitting = false;
+        return StatefulBuilder(
+          builder: (ctx, setDialogState) => AlertDialog(
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            title: Row(
+              children: [
+                Icon(
+                  isDeactivating ? Icons.block_rounded : Icons.check_circle_outline_rounded,
+                  color: isDeactivating ? const Color(0xFFD97706) : const Color(0xFF16A34A),
+                  size: 24,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    isDeactivating
+                        ? (isSi ? 'පරිශීලකයා අක්‍රිය කරන්නද?' : 'Deactivate User?')
+                        : (isSi ? 'පරිශීලකයා සක්‍රිය කරන්නද?' : 'Activate User?'),
+                    style: GoogleFonts.inter(fontSize: 15, fontWeight: FontWeight.bold, color: AppTheme.textDark),
+                  ),
+                ),
+              ],
+            ),
+            content: Text(
+              isDeactivating
+                  ? (isSi
+                      ? '${user.fullName} (@${user.username}) ගිණුම අක්‍රිය කිරීමට ඔබට විශ්වාසද?'
+                      : 'Are you sure you want to deactivate ${user.fullName} (@${user.username})? They will not be able to sign in until reactivated.')
+                  : (isSi
+                      ? '${user.fullName} (@${user.username}) ගිණුම නැවත සක්‍රිය කිරීමට ඔබට විශ්වාසද?'
+                      : 'Are you sure you want to activate ${user.fullName} (@${user.username})?'),
+              style: GoogleFonts.inter(fontSize: 13, color: AppTheme.textMuted, height: 1.4),
+            ),
+            actions: [
+              TextButton(
+                onPressed: isSubmitting ? null : () => Navigator.pop(ctx),
+                child: Text(isSi ? 'අවලංගු කරන්න' : 'Cancel'),
+              ),
+              ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: isDeactivating ? const Color(0xFFD97706) : const Color(0xFF16A34A),
+                  foregroundColor: Colors.white,
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                ),
+                onPressed: isSubmitting
+                    ? null
+                    : () async {
+                        setDialogState(() => isSubmitting = true);
+                        try {
+                          await appState.toggleUserStatus(user.collectorId);
+                          if (ctx.mounted) Navigator.pop(ctx);
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  isDeactivating
+                                      ? (isSi ? 'පරිශීලකයා අක්‍රිය කරන ලදී' : 'User deactivated successfully')
+                                      : (isSi ? 'පරිශීලකයා සක්‍රිය කරන ලදී' : 'User activated successfully'),
+                                ),
+                                backgroundColor: isDeactivating ? const Color(0xFFD97706) : const Color(0xFF16A34A),
+                              ),
+                            );
+                          }
+                        } catch (e) {
+                          setDialogState(() => isSubmitting = false);
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(e.toString().replaceAll('Exception: ', '')),
+                                backgroundColor: const Color(0xFFDC2626),
+                              ),
+                            );
+                          }
+                        }
+                      },
+                child: isSubmitting
+                    ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                    : Text(isDeactivating ? (isSi ? 'අක්‍රිය කරන්න' : 'Deactivate') : (isSi ? 'සක්‍රිය කරන්න' : 'Activate')),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  void _confirmDeleteUser(BuildContext context, AppUser user, AppState appState) {
+    final isSi = appState.currentLanguage == 'si';
+    if (!appState.isAdmin) return;
+
+    showDialog(
+      context: context,
+      builder: (ctx) {
+        bool isSubmitting = false;
+        return StatefulBuilder(
+          builder: (ctx, setDialogState) => AlertDialog(
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            title: Row(
+              children: [
+                const Icon(Icons.delete_forever_rounded, color: Color(0xFFDC2626), size: 24),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    isSi ? 'පරිශීලකයා මකා දමන්නද?' : 'Delete User Permanently?',
+                    style: GoogleFonts.inter(fontSize: 15, fontWeight: FontWeight.bold, color: AppTheme.textDark),
+                  ),
+                ),
+              ],
+            ),
+            content: Text(
+              isSi
+                  ? '${user.fullName} (@${user.username}) ගිණුම ස්ථිරවම මකා දැමීමට ඔබට විශ්වාසද? මෙය ආපසු හැරවිය නොහැක.'
+                  : 'Are you sure you want to permanently delete ${user.fullName} (@${user.username})? This action cannot be undone.',
+              style: GoogleFonts.inter(fontSize: 13, color: AppTheme.textMuted, height: 1.4),
+            ),
+            actions: [
+              TextButton(
+                onPressed: isSubmitting ? null : () => Navigator.pop(ctx),
+                child: Text(isSi ? 'අවලංගු කරන්න' : 'Cancel'),
+              ),
+              ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFFDC2626),
+                  foregroundColor: Colors.white,
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                ),
+                onPressed: isSubmitting
+                    ? null
+                    : () async {
+                        setDialogState(() => isSubmitting = true);
+                        try {
+                          await appState.deleteUser(user.collectorId);
+                          if (mounted && _expandedUserId == user.collectorId) {
+                            setState(() => _expandedUserId = null);
+                          }
+                          if (ctx.mounted) Navigator.pop(ctx);
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(isSi ? 'පරිශීලකයා මකා දමන ලදී' : 'User deleted permanently'),
+                                backgroundColor: const Color(0xFFDC2626),
+                              ),
+                            );
+                          }
+                        } catch (e) {
+                          setDialogState(() => isSubmitting = false);
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(e.toString().replaceAll('Exception: ', '')),
+                                backgroundColor: const Color(0xFFDC2626),
+                              ),
+                            );
+                          }
+                        }
+                      },
+                child: isSubmitting
+                    ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                    : Text(isSi ? 'මකන්න' : 'Delete'),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  void _showChangePasswordDialog(BuildContext context, AppUser user, AppState appState) {
+    final isSi = appState.currentLanguage == 'si';
+    if (!appState.isAdmin) return;
+
+    final newPasswordCtrl = TextEditingController();
+    final confirmPasswordCtrl = TextEditingController();
+    bool obscureNew = true;
+    bool obscureConfirm = true;
+    bool isSubmitting = false;
+    String? errorMsg;
+
+    showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          title: Row(
+            children: [
+              const Icon(Icons.lock_reset_rounded, color: Color(0xFF4F46E5), size: 24),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      isSi ? 'මුරපදය වෙනස් කරන්න' : 'Change Password',
+                      style: GoogleFonts.inter(fontSize: 15, fontWeight: FontWeight.bold, color: AppTheme.textDark),
+                    ),
+                    Text(
+                      '${user.fullName} (@${user.username})',
+                      style: GoogleFonts.inter(fontSize: 11.5, color: AppTheme.textMuted),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (errorMsg != null) ...[
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(8),
+                  margin: const EdgeInsets.only(bottom: 10),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFEF2F2),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: const Color(0xFFFECACA)),
+                  ),
+                  child: Text(
+                    errorMsg!,
+                    style: GoogleFonts.inter(fontSize: 11.5, color: const Color(0xFFDC2626)),
+                  ),
+                ),
+              ],
+              TextField(
+                controller: newPasswordCtrl,
+                obscureText: obscureNew,
+                decoration: InputDecoration(
+                  labelText: isSi ? 'නව මුරපදය' : 'New Password',
+                  isDense: true,
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                  suffixIcon: IconButton(
+                    icon: Icon(obscureNew ? Icons.visibility_off : Icons.visibility, size: 18),
+                    onPressed: () => setDialogState(() => obscureNew = !obscureNew),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: confirmPasswordCtrl,
+                obscureText: obscureConfirm,
+                decoration: InputDecoration(
+                  labelText: isSi ? 'නව මුරපදය තහවුරු කරන්න' : 'Confirm New Password',
+                  isDense: true,
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                  suffixIcon: IconButton(
+                    icon: Icon(obscureConfirm ? Icons.visibility_off : Icons.visibility, size: 18),
+                    onPressed: () => setDialogState(() => obscureConfirm = !obscureConfirm),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: isSubmitting ? null : () => Navigator.pop(ctx),
+              child: Text(isSi ? 'අවලංගු කරන්න' : 'Cancel'),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFF4F46E5),
+                foregroundColor: Colors.white,
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+              ),
+              onPressed: isSubmitting
+                  ? null
+                  : () async {
+                      final pw = newPasswordCtrl.text.trim();
+                      final confirm = confirmPasswordCtrl.text.trim();
+                      if (pw.length < 4) {
+                        setDialogState(() => errorMsg = isSi
+                            ? 'මුරපදය අවම වශයෙන් අක්ෂර 4 ක් විය යුතුය.'
+                            : 'Password must be at least 4 characters.');
+                        return;
+                      }
+                      if (pw != confirm) {
+                        setDialogState(() => errorMsg = isSi
+                            ? 'මුරපද දෙක නොගැලපේ.'
+                            : 'Passwords do not match.');
+                        return;
+                      }
+                      setDialogState(() {
+                        isSubmitting = true;
+                        errorMsg = null;
+                      });
+                      try {
+                        await appState.updateUserPassword(user.collectorId, pw);
+                        if (ctx.mounted) Navigator.pop(ctx);
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(isSi ? 'මුරපදය සාර්ථකව වෙනස් කරන ලදී' : 'Password updated successfully'),
+                              backgroundColor: const Color(0xFF16A34A),
+                            ),
+                          );
+                        }
+                      } catch (e) {
+                        setDialogState(() {
+                          isSubmitting = false;
+                          errorMsg = e.toString().replaceAll('Exception: ', '');
+                        });
+                      }
+                    },
+              child: isSubmitting
+                  ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                  : Text(isSi ? 'සුරකින්න' : 'Save Password'),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -1327,7 +1735,7 @@ class _AdminOtpVerificationDialogState extends State<_AdminOtpVerificationDialog
     });
 
     try {
-      await widget.appState.toggleUserStatus(widget.user.collectorId, otp: enteredOtp);
+      await widget.appState.toggleUserStatus(widget.user.collectorId);
       if (mounted) {
         Navigator.pop(context);
         ScaffoldMessenger.of(context).showSnackBar(
@@ -1799,7 +2207,7 @@ class _CreateUserDialogState extends State<_CreateUserDialog> {
                                     isDense: true,
                                     border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
                                   ),
-                                  items: ['Collector', 'Supervisor', 'Admin']
+                                  items: ['Collector', 'Supervisor', 'Admin', 'Office']
                                       .map((r) => DropdownMenuItem(
                                             value: r,
                                             child: Text(
@@ -1808,7 +2216,9 @@ class _CreateUserDialogState extends State<_CreateUserDialog> {
                                                       ? 'පරිපාලක (Admin)'
                                                       : r == 'Supervisor'
                                                           ? 'සුපර්වයිසර් (Supervisor)'
-                                                          : 'එකතුකරන්නා (Collector)')
+                                                          : r == 'Office'
+                                                              ? 'කාර්යාලය (Office)'
+                                                              : 'එකතුකරන්නා (Collector)')
                                                   : r,
                                               style: GoogleFonts.inter(fontSize: 12.5),
                                             ),
