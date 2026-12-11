@@ -241,57 +241,62 @@ class _DeliveryInvoiceScanScreenState extends State<DeliveryInvoiceScanScreen> {
   Future<void> _runOcrVerification() async {
     if (_pages.isEmpty) return;
 
-    // Pass 1: Use enhanced image (or internal enhance copy if user chose original/lighten)
-    OcrVerificationResult? bestResult = await _ocrAcrossPages(
-      useBwCrisp: false,
-    );
-
-    // Pass 2 fallback: if low confidence, retry with high-contrast B&W crisp filter
-    if (bestResult != null && bestResult.status == OcrMatchStatus.lowConfidence) {
-      final pass2 = await _ocrAcrossPages(useBwCrisp: true);
-      if (pass2 != null && (pass2.isMatched || pass2.status == OcrMatchStatus.mismatch)) {
-        bestResult = pass2;
-      }
-    }
-
-    if (mounted) {
-      setState(() => _ocrResult = bestResult);
-    }
-  }
-
-  Future<OcrVerificationResult?> _ocrAcrossPages({required bool useBwCrisp}) async {
-    OcrVerificationResult? bestResult;
+    final target = widget.assignment.invoiceNo;
     final combinedText = StringBuffer();
 
-    for (final page in _pages) {
-      final Uint8List ocrBytes;
-      if (useBwCrisp) {
-        ocrBytes = await DocumentProcessorService.applyFilterToWarped(
-          page.warpedOriginalBytes,
-          filterMode: ScanFilterMode.bwCrisp,
+    Future<OcrVerificationResult?> runPass(
+      Future<Uint8List> Function(_ScannedPage page) imageBuilder,
+    ) async {
+      for (final page in _pages) {
+        final ocrBytes = await imageBuilder(page);
+        final res = await OcrService.verifyInvoiceFromImage(
+          imageBytes: ocrBytes,
+          targetInvoiceNo: target,
         );
-      } else {
-        ocrBytes = page.cleanedBytes;
+        if (res.fullText.trim().isNotEmpty) {
+          combinedText.writeln(res.fullText);
+        }
+        if (res.isMatched) {
+          return res;
+        }
+        final combinedCheck = OcrInvoiceMatcher.verify(
+          targetInvoiceNo: target,
+          rawOcrText: combinedText.toString(),
+        );
+        if (combinedCheck.isMatched) {
+          return combinedCheck;
+        }
       }
-
-      final res = await OcrService.verifyInvoiceFromImage(
-        imageBytes: ocrBytes,
-        targetInvoiceNo: widget.assignment.invoiceNo,
-      );
-      combinedText.writeln(res.fullText);
-      if (res.isMatched) {
-        return res;
-      }
-      bestResult ??= res;
+      return null;
     }
 
-    if (bestResult != null && !bestResult.isMatched && _pages.length > 1) {
-      bestResult = OcrInvoiceMatcher.verify(
-        targetInvoiceNo: widget.assignment.invoiceNo,
-        rawOcrText: combinedText.toString(),
-      );
+    // Pass 1: Fast, high-res non-bloating header crop (strips side holes & upscales digits)
+    OcrVerificationResult? finalResult = await runPass(
+      (page) => DocumentProcessorService.buildOcrHeaderCrop(
+        page.warpedOriginalBytes,
+        enhanced: false,
+      ),
+    );
+
+    // Pass 2: Full-page enhanced scan
+    finalResult ??= await runPass((page) async => page.cleanedBytes);
+
+    // Pass 3: Enhanced header crop fallback for ultra-faint bills
+    finalResult ??= await runPass(
+      (page) => DocumentProcessorService.buildOcrHeaderCrop(
+        page.cleanedBytes,
+        enhanced: true,
+      ),
+    );
+
+    finalResult ??= OcrInvoiceMatcher.verify(
+      targetInvoiceNo: target,
+      rawOcrText: combinedText.toString(),
+    );
+
+    if (mounted) {
+      setState(() => _ocrResult = finalResult);
     }
-    return bestResult;
   }
 
   Future<void> _capturePhoto() async {

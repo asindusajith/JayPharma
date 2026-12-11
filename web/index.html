@@ -167,6 +167,7 @@
       }
     });
 
+    window._jpOcrWorkerPromise = null;
     window.jaypharmaRunOcr = async function(dataUrl) {
       try {
         if (typeof window.Tesseract === 'undefined') {
@@ -178,8 +179,23 @@
             document.head.appendChild(s);
           });
         }
-        var res = await window.Tesseract.recognize(dataUrl, 'eng');
-        return (res && res.data && res.data.text) ? res.data.text : '';
+        if (typeof window.Tesseract.createWorker === 'function') {
+          if (!window._jpOcrWorkerPromise) {
+            window._jpOcrWorkerPromise = window.Tesseract.createWorker('eng').catch(function(err) {
+              window._jpOcrWorkerPromise = null;
+              throw err;
+            });
+          }
+          try {
+            var worker = await window._jpOcrWorkerPromise;
+            var res = await worker.recognize(dataUrl);
+            return (res && res.data && res.data.text) ? res.data.text : '';
+          } catch (workerErr) {
+            window._jpOcrWorkerPromise = null;
+          }
+        }
+        var fallbackRes = await window.Tesseract.recognize(dataUrl, 'eng');
+        return (fallbackRes && fallbackRes.data && fallbackRes.data.text) ? fallbackRes.data.text : '';
       } catch (e) {
         return '';
       }

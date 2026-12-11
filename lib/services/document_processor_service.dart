@@ -133,6 +133,19 @@ class DocumentProcessorService {
     });
   }
 
+  /// Crops the top 42% invoice header (excluding side tractor-feed holes), upscales to
+  /// ~1800px width, applies gentle non-bloating illumination normalization (or keeps [enhanced]),
+  /// and adds a 24px white margin for high-accuracy OCR on dot-matrix invoice numbers.
+  static Future<Uint8List> buildOcrHeaderCrop(
+    Uint8List warpedBytes, {
+    bool enhanced = false,
+  }) {
+    return compute(_buildOcrHeaderInIsolate, {
+      'warpedBytes': warpedBytes,
+      'enhanced': enhanced,
+    });
+  }
+
   /// Ensures any 4 corner points are ordered strictly [TL, TR, BR, BL].
   static List<Offset> orderCorners(List<Offset> pts) {
     if (pts.length != 4) return defaultCorners;
@@ -256,6 +269,37 @@ class DocumentProcessorService {
     if (decoded == null) return warpedBytes;
     final filtered = _applyScanFilter(decoded, filterMode);
     return Uint8List.fromList(img.encodeJpg(filtered, quality: 90));
+  }
+
+  static Uint8List _buildOcrHeaderInIsolate(Map<String, dynamic> args) {
+    final Uint8List warpedBytes = args['warpedBytes'] as Uint8List;
+    final bool enhanced = args['enhanced'] as bool? ?? false;
+
+    final decoded = img.decodeImage(warpedBytes);
+    if (decoded == null) return warpedBytes;
+
+    final int cropX = (decoded.width * 0.08).round().clamp(0, decoded.width - 10);
+    final int cropW = (decoded.width * 0.84).round().clamp(10, decoded.width - cropX);
+    final int cropH = (decoded.height * 0.42).round().clamp(10, decoded.height);
+
+    img.Image header = img.copyCrop(decoded, x: cropX, y: 0, width: cropW, height: cropH);
+    if (header.width < 1800) {
+      header = img.copyResize(header, width: 1800, interpolation: img.Interpolation.linear);
+    }
+
+    if (!enhanced) {
+      header = _applyOcrCleanFilter(header);
+    }
+
+    const int pad = 24;
+    final img.Image padded = img.Image(
+      width: header.width + pad * 2,
+      height: header.height + pad * 2,
+    );
+    img.fill(padded, color: img.ColorRgb8(255, 255, 255));
+    img.compositeImage(padded, header, dstX: pad, dstY: pad);
+
+    return Uint8List.fromList(img.encodeJpg(padded, quality: 92));
   }
 
   // ---------------------------------------------------------------------------
@@ -1262,14 +1306,14 @@ class DocumentProcessorService {
         } else {
           // ScanFilterMode.enhance (CamScanner "Enhance / Magic Color")
           double v = lum;
-          if (dLocal > 0.015) v -= (dLocal - 0.015) * 0.85;
+          if (dLocal > 0.015) v -= (dLocal - 0.015) * 0.80;
           v = v.clamp(0.0, 1.0);
 
           if (v >= 0.94 && chroma < 0.065) {
             outR = outG = outB = 255;
           } else {
-            final double tNeutral = ((v - 0.34) / (0.94 - 0.34)).clamp(0.0, 1.0);
-            final double valNeutral = math.pow(tNeutral, 1.85) * 255.0;
+            final double tNeutral = ((v - 0.30) / (0.94 - 0.30)).clamp(0.0, 1.0);
+            final double valNeutral = math.pow(tNeutral, 1.72) * 255.0;
 
             if (chroma < 0.065) {
               final int gray = valNeutral.round().clamp(0, 255);
@@ -1299,6 +1343,78 @@ class DocumentProcessorService {
         outRgb[outPtr] = outR;
         outRgb[outPtr + 1] = outG;
         outRgb[outPtr + 2] = outB;
+      }
+    }
+
+    return img.Image.fromBytes(
+      width: w,
+      height: h,
+      bytes: outRgb.buffer,
+      numChannels: 3,
+      order: img.ChannelOrder.rgb,
+    );
+  }
+
+  /// Gentle, non-bloating illumination cleanup tailored for OCR on bold dot-matrix text.
+  static img.Image _applyOcrCleanFilter(img.Image src) {
+    final int w = src.width;
+    final int h = src.height;
+    final int n = w * h;
+    final Uint8List rgb = src.getBytes(order: img.ChannelOrder.rgb);
+
+    const int bgLong = 96;
+    final int bgW = w >= h ? bgLong : math.max(24, (bgLong * w / h).round());
+    final int bgH = h >= w ? bgLong : math.max(24, (bgLong * h / w).round());
+    final img.Image smallBg = img.copyResize(src, width: bgW, height: bgH, interpolation: img.Interpolation.linear);
+    Uint8List bgRgb = smallBg.getBytes(order: img.ChannelOrder.rgb);
+
+    bgRgb = _boxBlurRgb(bgRgb, bgW, bgH, 1);
+    final int dilateR = math.max(3, (math.min(bgW, bgH) * 0.06).round());
+    bgRgb = _dilateRgb(bgRgb, bgW, bgH, dilateR);
+    bgRgb = _boxBlurRgb(bgRgb, bgW, bgH, dilateR);
+
+    final Uint8List outRgb = Uint8List(n * 3);
+    final double scaleX = w > 1 ? (bgW - 1) / (w - 1) : 0.0;
+    final double scaleY = h > 1 ? (bgH - 1) / (h - 1) : 0.0;
+
+    for (int y = 0; y < h; y++) {
+      final double gy = y * scaleY;
+      final int iy0 = gy.floor().clamp(0, bgH - 1);
+      final int iy1 = iy0 + 1 < bgH ? iy0 + 1 : bgH - 1;
+      final double fy = gy - iy0;
+      final double ify = 1.0 - fy;
+
+      final int row = y * w;
+      for (int x = 0; x < w; x++) {
+        final double gx = x * scaleX;
+        final int ix0 = gx.floor().clamp(0, bgW - 1);
+        final int ix1 = ix0 + 1 < bgW ? ix0 + 1 : bgW - 1;
+        final double fx = gx - ix0;
+        final double ifx = 1.0 - fx;
+
+        final double w00 = ifx * ify;
+        final double w10 = fx * ify;
+        final double w01 = ifx * fy;
+        final double w11 = fx * fy;
+
+        final int p00 = (iy0 * bgW + ix0) * 3;
+        final int p10 = (iy0 * bgW + ix1) * 3;
+        final int p01 = (iy1 * bgW + ix0) * 3;
+        final int p11 = (iy1 * bgW + ix1) * 3;
+
+        final double bgR = math.max(45.0, bgRgb[p00] * w00 + bgRgb[p10] * w10 + bgRgb[p01] * w01 + bgRgb[p11] * w11);
+        final double bgG = math.max(45.0, bgRgb[p00 + 1] * w00 + bgRgb[p10 + 1] * w10 + bgRgb[p01 + 1] * w01 + bgRgb[p11 + 1] * w11);
+        final double bgB = math.max(45.0, bgRgb[p00 + 2] * w00 + bgRgb[p10 + 2] * w10 + bgRgb[p01 + 2] * w01 + bgRgb[p11 + 2] * w11);
+
+        final int ptr = (row + x) * 3;
+        final double rn = (rgb[ptr] / bgR).clamp(0.0, 1.25);
+        final double gn = (rgb[ptr + 1] / bgG).clamp(0.0, 1.25);
+        final double bn = (rgb[ptr + 2] / bgB).clamp(0.0, 1.25);
+        final double lum = 0.299 * rn + 0.587 * gn + 0.114 * bn;
+
+        final double t = ((lum - 0.16) / (0.92 - 0.16)).clamp(0.0, 1.0);
+        final int val = t >= 1.0 ? 255 : (math.pow(t, 1.18) * 255.0).round().clamp(0, 255);
+        outRgb[ptr] = outRgb[ptr + 1] = outRgb[ptr + 2] = val;
       }
     }
 

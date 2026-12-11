@@ -46,9 +46,70 @@ void main() {
       expect(result.status, OcrMatchStatus.lowConfidence);
       expect(result.isMatched, isFalse);
     });
+
+    test('does not falsely flag invoice date or phone number as invoice mismatch', () {
+      final result = OcrInvoiceMatcher.verify(
+        targetInvoiceNo: '28690DS1075778',
+        rawOcrText: 'Wayamba Distributors\n0322259385\nInvoice Date : 26/10/2026\n26102026\nNett Invoice Value 105,909.75',
+      );
+      expect(result.status, OcrMatchStatus.lowConfidence);
+      expect(result.isMatched, isFalse);
+    });
+
+    test('matches garbled dot-matrix readings of long alphanumeric invoice code', () {
+      const variants = [
+        'Invoice No : 286900S1075778',
+        'Invoice No : 28690D51075778',
+        r'Invoice No : 28690U$1075778',
+        'Invoice No : 28890DS1075778',
+        'Invoice No : 28690DS1O75778',
+      ];
+      for (final raw in variants) {
+        final result = OcrInvoiceMatcher.verify(
+          targetInvoiceNo: '28690DS1075778',
+          rawOcrText: 'Wayamba Distributors\n$raw\nInvoice Date: 26/10/2026',
+        );
+        expect(result.status, OcrMatchStatus.matched, reason: 'Failed to match "$raw"');
+        expect(result.isMatched, isTrue);
+      }
+    });
+
+    test('still strictly blocks genuine wrong invoice numbers', () {
+      const wrongVariants = [
+        'Invoice No : 28690DS1075779',
+        'Invoice No : 28690DS1075999',
+        'Invoice No : INV-2026-00999',
+      ];
+      for (final raw in wrongVariants) {
+        final result = OcrInvoiceMatcher.verify(
+          targetInvoiceNo: '28690DS1075778',
+          rawOcrText: 'Wayamba Distributors\n$raw\nInvoice Date: 26/10/2026',
+        );
+        expect(result.status, OcrMatchStatus.mismatch, reason: 'Failed to block "$raw"');
+        expect(result.isMatched, isFalse);
+      }
+    });
   });
 
   group('DocumentProcessorService', () {
+    test('buildOcrHeaderCrop returns upscaled padded JPEG', () async {
+      final canvas = img.Image(width: 900, height: 1200);
+      img.fill(canvas, color: img.ColorRgb8(210, 210, 210));
+      img.fillRect(
+        canvas,
+        x1: 300,
+        y1: 200,
+        x2: 600,
+        y2: 240,
+        color: img.ColorRgb8(40, 40, 40),
+      );
+      final warpedBytes = Uint8List.fromList(img.encodeJpg(canvas, quality: 92));
+      final cropBytes = await DocumentProcessorService.buildOcrHeaderCrop(warpedBytes);
+      final decoded = img.decodeImage(cropBytes)!;
+
+      expect(decoded.width, 1848); // 1800 + 24*2 white margin
+      expect(decoded.height, greaterThan(100));
+    });
     test('processes raw page image and builds clean A4 PDF bytes', () async {
       final canvas = img.Image(width: 240, height: 320);
       img.fill(canvas, color: img.ColorRgb8(40, 40, 40));
