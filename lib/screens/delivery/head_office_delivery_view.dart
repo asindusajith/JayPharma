@@ -428,43 +428,87 @@ class HeadOfficeDeliveryViewState extends State<HeadOfficeDeliveryView> {
     required String title,
     required String hint,
     bool requireNotes = false,
+    bool isDestructive = false,
+    List<String> quickReasons = const [],
   }) async {
     final notesController = TextEditingController();
+    String? validationError;
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(title, style: GoogleFonts.inter(fontSize: 16, fontWeight: FontWeight.bold)),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'Invoice: ${item.invoiceNo} — ${item.customerName}',
-              style: GoogleFonts.inter(fontSize: 12, color: AppTheme.textMuted),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: Text(title, style: GoogleFonts.inter(fontSize: 16, fontWeight: FontWeight.bold)),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Invoice: ${item.invoiceNo} — ${item.customerName}',
+                  style: GoogleFonts.inter(fontSize: 12, color: AppTheme.textMuted),
+                ),
+                if (quickReasons.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: quickReasons
+                        .map(
+                          (reason) => ActionChip(
+                            label: Text(reason, style: GoogleFonts.inter(fontSize: 11)),
+                            padding: const EdgeInsets.symmetric(horizontal: 4),
+                            visualDensity: VisualDensity.compact,
+                            onPressed: () {
+                              setDialogState(() {
+                                notesController.text = reason;
+                                validationError = null;
+                              });
+                            },
+                          ),
+                        )
+                        .toList(),
+                  ),
+                ],
+                const SizedBox(height: 12),
+                TextField(
+                  controller: notesController,
+                  maxLines: 3,
+                  onChanged: (_) {
+                    if (validationError != null) {
+                      setDialogState(() => validationError = null);
+                    }
+                  },
+                  decoration: InputDecoration(
+                    labelText: hint,
+                    errorText: validationError,
+                    border: const OutlineInputBorder(),
+                  ),
+                ),
+              ],
             ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: notesController,
-              maxLines: 3,
-              decoration: InputDecoration(
-                labelText: hint,
-                border: const OutlineInputBorder(),
-              ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+            ElevatedButton(
+              style: isDestructive
+                  ? ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xFFBE123C),
+                      foregroundColor: Colors.white,
+                    )
+                  : null,
+              onPressed: () {
+                if (requireNotes && notesController.text.trim().isEmpty) {
+                  setDialogState(() {
+                    validationError = 'Please enter a reason before continuing.';
+                  });
+                  return;
+                }
+                Navigator.pop(ctx, true);
+              },
+              child: const Text('Confirm'),
             ),
           ],
         ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-          ElevatedButton(
-            onPressed: () {
-              if (requireNotes && notesController.text.trim().isEmpty) {
-                return;
-              }
-              Navigator.pop(ctx, true);
-            },
-            child: const Text('Confirm'),
-          ),
-        ],
       ),
     );
     if (confirmed != true || !mounted) {
@@ -488,6 +532,7 @@ class HeadOfficeDeliveryViewState extends State<HeadOfficeDeliveryView> {
             body: jsonEncode({
               'action': action,
               'authorizedBy': actor,
+              'actorCollectorId': appState.currentUser.collectorId,
               'notes': notes,
             }),
           )
@@ -501,9 +546,16 @@ class HeadOfficeDeliveryViewState extends State<HeadOfficeDeliveryView> {
         }
         await refreshReconciliation();
       } else {
+        String errMsg = 'Update failed (${res.statusCode})';
+        try {
+          final errJson = jsonDecode(res.body);
+          if (errJson is Map) {
+            errMsg = errJson['error']?.toString() ?? errJson['message']?.toString() ?? errMsg;
+          }
+        } catch (_) {}
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(backgroundColor: AppTheme.dangerRed, content: Text('Update failed (${res.statusCode})')),
+            SnackBar(backgroundColor: AppTheme.dangerRed, content: Text(errMsg)),
           );
         }
       }
@@ -1050,6 +1102,7 @@ class HeadOfficeDeliveryViewState extends State<HeadOfficeDeliveryView> {
               _kpiChip('Errors', _summary.errors, const Color(0xFFEA580C), 'SCAN_UPLOAD_ERROR'),
               _kpiChip('Awaiting', _summary.awaiting, AppTheme.primaryBlue, 'AWAITING_ACTION'),
               _kpiChip('Exceptions', _summary.exceptions, const Color(0xFF7C3AED), 'AUTHORISED_EXCEPTION'),
+              _kpiChip(isSi ? 'ඉවත් කළ' : 'Removed', _summary.removed, const Color(0xFFBE123C), 'REMOVED_BY_ADMIN'),
               _manualPendingChip(),
             ],
           ),
@@ -1170,9 +1223,13 @@ class HeadOfficeDeliveryViewState extends State<HeadOfficeDeliveryView> {
   }
 
   Widget _buildAssignmentCard(DeliveryAssignment item, bool isSi) {
+    final isAdmin = Provider.of<AppState>(context, listen: false).isAdmin;
     final statusColor = _statusColor(item.deliveryStatus);
     final hasFile = item.driveFileId != null && item.driveFileId!.isNotEmpty;
     final isDownloading = _downloadingId == '${item.id}';
+    final removalReason = (item.exceptionReason != null && item.exceptionReason!.isNotEmpty)
+        ? item.exceptionReason!
+        : (item.statusNotes ?? '');
 
     return Container(
       margin: const EdgeInsets.only(bottom: 10),
@@ -1251,19 +1308,52 @@ class HeadOfficeDeliveryViewState extends State<HeadOfficeDeliveryView> {
               ),
             ),
           ],
-          if (item.exceptionReason != null && item.exceptionReason!.isNotEmpty) ...[
-            const SizedBox(height: 4),
-            Text(
-              'Exception: ${item.exceptionReason}',
-              style: GoogleFonts.inter(fontSize: 11, color: const Color(0xFF7C3AED)),
+          if (item.isRemoved) ...[
+            const SizedBox(height: 6),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: const Color(0xFFFFF1F2),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: const Color(0xFFFECDD3)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Removed by ${item.authorizedBy != null && item.authorizedBy!.isNotEmpty ? item.authorizedBy : 'Admin'}',
+                    style: GoogleFonts.inter(
+                      fontSize: 11,
+                      fontWeight: FontWeight.bold,
+                      color: const Color(0xFFBE123C),
+                    ),
+                  ),
+                  if (removalReason.isNotEmpty) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      'Reason: $removalReason',
+                      style: GoogleFonts.inter(fontSize: 11, color: const Color(0xFF9F1239)),
+                    ),
+                  ],
+                ],
+              ),
             ),
-          ],
-          if (item.statusNotes != null && item.statusNotes!.isNotEmpty) ...[
-            const SizedBox(height: 4),
-            Text(
-              'Notes: ${item.statusNotes}',
-              style: GoogleFonts.inter(fontSize: 11, color: AppTheme.textMuted),
-            ),
+          ] else ...[
+            if (item.exceptionReason != null && item.exceptionReason!.isNotEmpty) ...[
+              const SizedBox(height: 4),
+              Text(
+                'Exception: ${item.exceptionReason}',
+                style: GoogleFonts.inter(fontSize: 11, color: const Color(0xFF7C3AED)),
+              ),
+            ],
+            if (item.statusNotes != null && item.statusNotes!.isNotEmpty) ...[
+              const SizedBox(height: 4),
+              Text(
+                'Notes: ${item.statusNotes}',
+                style: GoogleFonts.inter(fontSize: 11, color: AppTheme.textMuted),
+              ),
+            ],
           ],
           const SizedBox(height: 10),
           Wrap(
@@ -1326,7 +1416,7 @@ class HeadOfficeDeliveryViewState extends State<HeadOfficeDeliveryView> {
                   label: const Text('Reject Rescan', style: TextStyle(color: AppTheme.dangerRed)),
                 ),
               ],
-              if (!item.isUploaded && item.deliveryStatus != 'AUTHORISED_EXCEPTION')
+              if (!item.isUploaded && !item.isRemoved && item.deliveryStatus != 'AUTHORISED_EXCEPTION')
                 OutlinedButton.icon(
                   onPressed: () => _authorizeAssignment(
                     item,
@@ -1337,6 +1427,51 @@ class HeadOfficeDeliveryViewState extends State<HeadOfficeDeliveryView> {
                   ),
                   icon: const Icon(Icons.gavel, size: 16, color: Color(0xFF7C3AED)),
                   label: const Text('Record Exception', style: TextStyle(color: Color(0xFF7C3AED))),
+                ),
+              if (isAdmin && !item.isUploaded && !item.isRemoved)
+                OutlinedButton.icon(
+                  onPressed: () => _authorizeAssignment(
+                    item,
+                    'REMOVE_DOCUMENT',
+                    title: isSi ? 'ලේඛනය ඉවත් කරන්න' : 'Remove Unscanned Document',
+                    hint: isSi ? 'ඉවත් කිරීමට හේතුව *' : 'Reason for removal *',
+                    requireNotes: true,
+                    isDestructive: true,
+                    quickReasons: const [
+                      'Unable to scan document',
+                      'Invoice cancelled',
+                      'Rescheduled to next day',
+                      'Shop closed / returned',
+                      'Duplicate / wrong truck sheet',
+                    ],
+                  ),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: const Color(0xFFBE123C),
+                    side: const BorderSide(color: Color(0xFFFDA4AF)),
+                  ),
+                  icon: const Icon(Icons.delete_outline_rounded, size: 16, color: Color(0xFFBE123C)),
+                  label: Text(
+                    isSi ? 'ඉවත් කරන්න (Remove)' : 'Remove Document',
+                    style: const TextStyle(color: Color(0xFFBE123C)),
+                  ),
+                ),
+              if (isAdmin && item.isRemoved)
+                OutlinedButton.icon(
+                  onPressed: () => _authorizeAssignment(
+                    item,
+                    'RESTORE_PENDING',
+                    title: isSi ? 'නැවත Pending ලෙස සකසන්න' : 'Restore to Collector Pending',
+                    hint: isSi ? 'සටහන (අත්‍යවශ්‍ය නැත)' : 'Restore note (optional)',
+                  ),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: AppTheme.primaryBlue,
+                    side: BorderSide(color: AppTheme.primaryBlue.withValues(alpha: 0.45)),
+                  ),
+                  icon: const Icon(Icons.restore_rounded, size: 16, color: AppTheme.primaryBlue),
+                  label: Text(
+                    isSi ? 'නැවත Pending කරන්න' : 'Restore to Pending',
+                    style: const TextStyle(color: AppTheme.primaryBlue),
+                  ),
                 ),
             ],
           ),
@@ -1377,6 +1512,8 @@ class HeadOfficeDeliveryViewState extends State<HeadOfficeDeliveryView> {
         return const Color(0xFFEA580C);
       case 'AUTHORISED_EXCEPTION':
         return const Color(0xFF7C3AED);
+      case 'REMOVED_BY_ADMIN':
+        return const Color(0xFFBE123C);
       default:
         return AppTheme.primaryBlue;
     }
@@ -1394,6 +1531,8 @@ class HeadOfficeDeliveryViewState extends State<HeadOfficeDeliveryView> {
         return 'Scan / Upload Error';
       case 'AUTHORISED_EXCEPTION':
         return 'Authorised Exception';
+      case 'REMOVED_BY_ADMIN':
+        return 'Removed by Admin';
       default:
         return 'Awaiting Action';
     }

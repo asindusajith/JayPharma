@@ -87,7 +87,10 @@ class _CollectorDeliveriesViewState extends State<CollectorDeliveriesView> {
       if (res.statusCode == 200 && mounted) {
         final List<dynamic> list = jsonDecode(res.body);
         setState(() {
-          _assignments = list.map((e) => DeliveryAssignment.fromJson(e as Map<String, dynamic>)).toList();
+          _assignments = list
+              .map((e) => DeliveryAssignment.fromJson(e as Map<String, dynamic>))
+              .where((a) => !a.isRemoved)
+              .toList();
           _isLoading = false;
         });
         return;

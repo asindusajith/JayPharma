@@ -1003,7 +1003,7 @@ app.MapGet("/api/customers/{code}/invoices", async (string code) =>
         {
             await delConn.OpenAsync();
             using var delCmd = delConn.CreateCommand();
-            delCmd.CommandText = "SELECT InvoiceNo, MAX(DeliveryDate) AS DeliveryDate FROM DeliveryAssignments GROUP BY InvoiceNo";
+            delCmd.CommandText = "SELECT InvoiceNo, MAX(DeliveryDate) AS DeliveryDate FROM DeliveryAssignments WHERE DeliveryStatus NOT IN ('NOT_DELIVERED', 'REMOVED_BY_ADMIN') GROUP BY InvoiceNo";
             using var delReader = await delCmd.ExecuteReaderAsync();
             while (await delReader.ReadAsync())
             {
@@ -4547,7 +4547,8 @@ app.MapGet("/api/delivery/collector/{collectorId}", async (string collectorId, s
                    a.StatusNotes, a.ExceptionReason, a.UpdatedAt, a.UploadedAt
             FROM DeliveryAssignments a
             LEFT JOIN DeliveryTruckSheets ts ON a.TruckSheetId = ts.Id
-            WHERE (LOWER(LTRIM(RTRIM(ISNULL(a.CollectorId, '')))) = LOWER(LTRIM(RTRIM(@cId)))
+            WHERE a.DeliveryStatus <> 'REMOVED_BY_ADMIN'
+              AND (LOWER(LTRIM(RTRIM(ISNULL(a.CollectorId, '')))) = LOWER(LTRIM(RTRIM(@cId)))
                    OR (@fName <> '' AND LOWER(LTRIM(RTRIM(a.CollectorName))) LIKE '%' + LOWER(LTRIM(RTRIM(@fName))) + '%'))
             ORDER BY a.DeliveryDate DESC, a.TruckSheetId DESC, a.RowNo ASC";
         cmd.Parameters.AddWithValue("@cId", collectorId.Trim());
@@ -4843,11 +4844,12 @@ app.MapGet("/api/delivery/reconciliation", async (string? search, string? date, 
         int errors = items.Count(i => (string?)i["deliveryStatus"] == "SCAN_UPLOAD_ERROR");
         int awaiting = items.Count(i => (string?)i["deliveryStatus"] == "AWAITING_ACTION");
         int exceptions = items.Count(i => (string?)i["deliveryStatus"] == "AUTHORISED_EXCEPTION");
+        int removed = items.Count(i => (string?)i["deliveryStatus"] == "REMOVED_BY_ADMIN");
         int manualPending = items.Count(i => (string?)i["verificationStatus"] == "MANUAL_VERIFICATION_REQUESTED");
 
         return Results.Ok(new
         {
-            summary = new { total, scanned, deliveredNoProof, notDelivered, errors, awaiting, exceptions, manualPending },
+            summary = new { total, scanned, deliveredNoProof, notDelivered, errors, awaiting, exceptions, removed, manualPending },
             items
         });
     }
@@ -4857,15 +4859,47 @@ app.MapGet("/api/delivery/reconciliation", async (string? search, string? date, 
     }
 });
 
-// 10g. Head Office Authorization: Approve Manual Verification / Reject Rescan / Record Exception
+// 10g. Head Office Authorization: Approve Manual Verification / Reject Rescan / Record Exception / Admin Remove & Restore
 app.MapPost("/api/delivery/assignments/{id:int}/authorize", async (int id, AuthorizeDeliveryRequest req) =>
 {
     try
     {
         using var conn = new SqlConnection(connectionString);
         await conn.OpenAsync();
-        using var cmd = conn.CreateCommand();
         string action = (req.Action ?? "").Trim().ToUpperInvariant();
+
+        if (action == "REMOVE_DOCUMENT" || action == "RESTORE_PENDING")
+        {
+            string actorId = (req.ActorCollectorId ?? "").Trim();
+            if (string.IsNullOrEmpty(actorId))
+                return Results.Json(new { success = false, error = "Only Admin accounts can remove or restore delivery documents." }, statusCode: 403);
+
+            using var adminCheckCmd = conn.CreateCommand();
+            adminCheckCmd.CommandText = @"
+                SELECT COUNT(*)
+                FROM Collectors
+                WHERE LOWER(LTRIM(RTRIM(CollectorId))) = LOWER(@actorId)
+                  AND LOWER(LTRIM(RTRIM(ISNULL(AccessLevel, '')))) = 'admin'
+                  AND IsActive = 1";
+            adminCheckCmd.Parameters.AddWithValue("@actorId", actorId);
+            var adminCount = Convert.ToInt32(await adminCheckCmd.ExecuteScalarAsync());
+            if (adminCount <= 0)
+                return Results.Json(new { success = false, error = "Only Admin accounts can remove or restore delivery documents." }, statusCode: 403);
+
+            using var statusCmd = conn.CreateCommand();
+            statusCmd.CommandText = "SELECT DeliveryStatus FROM DeliveryAssignments WHERE Id = @id";
+            statusCmd.Parameters.AddWithValue("@id", id);
+            var curStatus = (await statusCmd.ExecuteScalarAsync())?.ToString();
+            if (curStatus == null)
+                return Results.NotFound(new { success = false, error = "Assignment not found." });
+            if (curStatus.Equals("SCANNED_UPLOADED", StringComparison.OrdinalIgnoreCase))
+                return Results.Conflict(new { success = false, error = "Cannot remove or restore an invoice whose signed scan has already been uploaded." });
+
+            if (action == "REMOVE_DOCUMENT" && string.IsNullOrWhiteSpace(req.Notes))
+                return Results.BadRequest(new { success = false, error = "A reason is required to remove a document." });
+        }
+
+        using var cmd = conn.CreateCommand();
 
         if (action == "APPROVE_MANUAL")
         {
@@ -4889,6 +4923,29 @@ app.MapPost("/api/delivery/assignments/{id:int}/authorize", async (int id, Autho
                     DriveViewUrl = NULL,
                     AuthorizedBy = @authBy,
                     StatusNotes = @notes,
+                    UpdatedAt = GETDATE()
+                WHERE Id = @id";
+        }
+        else if (action == "REMOVE_DOCUMENT")
+        {
+            cmd.CommandText = @"
+                UPDATE DeliveryAssignments
+                SET DeliveryStatus = 'REMOVED_BY_ADMIN',
+                    ExceptionReason = @notes,
+                    StatusNotes = @notes,
+                    AuthorizedBy = @authBy,
+                    UpdatedAt = GETDATE()
+                WHERE Id = @id";
+        }
+        else if (action == "RESTORE_PENDING")
+        {
+            cmd.CommandText = @"
+                UPDATE DeliveryAssignments
+                SET DeliveryStatus = 'AWAITING_ACTION',
+                    VerificationStatus = 'PENDING',
+                    ExceptionReason = NULL,
+                    StatusNotes = CASE WHEN LEN(LTRIM(RTRIM(ISNULL(@notes, '')))) > 0 THEN @notes ELSE 'Restored to Pending by Admin' END,
+                    AuthorizedBy = @authBy,
                     UpdatedAt = GETDATE()
                 WHERE Id = @id";
         }
@@ -5082,5 +5139,6 @@ record UpdateDeliveryStatusRequest(
 record AuthorizeDeliveryRequest(
     string Action,
     string? AuthorizedBy,
-    string? Notes
+    string? Notes,
+    string? ActorCollectorId = null
 );

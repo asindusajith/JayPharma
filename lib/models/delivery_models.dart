@@ -15,7 +15,7 @@ class DeliveryAssignment {
   final String collectorId;
   final String collectorName;
   final String deliveryDate;
-  final String deliveryStatus; // AWAITING_ACTION, SCANNED_UPLOADED, DELIVERED_NO_PROOF, NOT_DELIVERED, SCAN_UPLOAD_ERROR, AUTHORISED_EXCEPTION
+  final String deliveryStatus; // AWAITING_ACTION, SCANNED_UPLOADED, DELIVERED_NO_PROOF, NOT_DELIVERED, SCAN_UPLOAD_ERROR, AUTHORISED_EXCEPTION, REMOVED_BY_ADMIN
   final String verificationStatus; // PENDING, OCR_MATCHED, MANUAL_VERIFICATION_REQUESTED, MANUALLY_AUTHORIZED, MISMATCH_BLOCKED
   final String? ocrDetectedInvoiceNo;
   final String? driveFileId;
@@ -58,6 +58,7 @@ class DeliveryAssignment {
   });
 
   bool get isUploaded => deliveryStatus == 'SCANNED_UPLOADED';
+  bool get isRemoved => deliveryStatus == 'REMOVED_BY_ADMIN';
   bool get isPendingManualVerification => verificationStatus == 'MANUAL_VERIFICATION_REQUESTED';
 
   factory DeliveryAssignment.fromJson(Map<String, dynamic> json) {
@@ -105,6 +106,7 @@ class ReconciliationSummary {
   final int errors;
   final int awaiting;
   final int exceptions;
+  final int removed;
   final int manualPending;
 
   const ReconciliationSummary({
@@ -115,6 +117,7 @@ class ReconciliationSummary {
     this.errors = 0,
     this.awaiting = 0,
     this.exceptions = 0,
+    this.removed = 0,
     this.manualPending = 0,
   });
 
@@ -127,6 +130,7 @@ class ReconciliationSummary {
       errors: (json['errors'] as num?)?.toInt() ?? 0,
       awaiting: (json['awaiting'] as num?)?.toInt() ?? 0,
       exceptions: (json['exceptions'] as num?)?.toInt() ?? 0,
+      removed: (json['removed'] as num?)?.toInt() ?? 0,
       manualPending: (json['manualPending'] as num?)?.toInt() ?? 0,
     );
   }
