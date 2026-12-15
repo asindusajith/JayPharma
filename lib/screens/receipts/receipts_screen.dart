@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -9,7 +10,6 @@ import '../../models/receipt.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/thermal_receipt_view.dart';
 import '../../widgets/receipt_location_map_view.dart';
-import '../../services/otp_service.dart';
 import '../../services/receipt_printer_service.dart';
 import '../../services/localization_service.dart';
 import '../payment/document_scan_screen.dart';
@@ -594,207 +594,144 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
         appState: appState,
         lang: lang,
         onReprint: (copyMode) {
-          _promptOtpForReprint(context, r, appState, lang, copyMode: copyMode);
+          _promptSupervisorReprintApproval(context, r, appState, lang, copyMode: copyMode);
         },
       ),
     );
   }
 
-  // OTP Verification Dialog for Reprinting (Page 5 Requirement)
-  void _promptOtpForReprint(BuildContext context, Receipt r, AppState appState, String lang, {ReceiptCopyMode copyMode = ReceiptCopyMode.all}) {
+  // Supervisor Approval Flow for Reprinting (Replaces OTP)
+  Future<void> _promptSupervisorReprintApproval(
+    BuildContext context,
+    Receipt r,
+    AppState appState,
+    String lang, {
+    ReceiptCopyMode copyMode = ReceiptCopyMode.all,
+  }) async {
     final isSi = lang == 'si';
+    final bool canDirectReprint = appState.isAdmin || appState.isManager || appState.isSupervisor;
 
-    // Dispatch OTP to Management Team on backend (fallback to local OtpService if offline)
-    appState.requestReprintOtp(
-      receiptNo: r.manualReceiptNo,
-      customerName: r.customerName,
-    );
-    OtpService.generateReprintOtp(
-      receiptNo: r.manualReceiptNo,
-      collectorId: appState.collectorId,
-    );
-
-    final otpController = TextEditingController();
-    final reasonController = TextEditingController(
-      text: isSi ? 'මුද්‍රණ යන්ත්‍ර දෝෂය හෝ හානි වූ මුල් පිටපත' : 'Printer paper jam or damaged original',
-    );
-    bool isVerifying = false;
-
-    showDialog(
-      context: context,
-      builder: (dlgContext) => StatefulBuilder(
-        builder: (context, setDlgState) => AlertDialog(
+    if (canDirectReprint) {
+      final reasonController = TextEditingController(
+        text: isSi ? 'මුද්‍රණ යන්ත්‍ර දෝෂය හෝ හානි වූ මුල් පිටපත' : 'Printer paper jam or damaged original',
+      );
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (dlgCtx) => AlertDialog(
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
           title: Row(
             children: [
-              const Icon(Icons.verified_user, color: AppTheme.primaryBlue),
+              const Icon(Icons.print_rounded, color: AppTheme.primaryBlue),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  LocalizationService.tr('otp_required', lang: lang),
+                  isSi ? 'රිසිට්පත නැවත මුද්‍රණය' : 'Confirm Receipt Reprint',
                   style: GoogleFonts.outfit(fontWeight: FontWeight.bold, fontSize: 18),
                 ),
               ),
             ],
           ),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  isSi
-                      ? 'අංක #${r.manualReceiptNo} රිසිට්පත නැවත මුද්‍රණය කිරීමට කළමනාකරු අවසරය අවශ්‍ය වේ.'
-                      : 'Reprinting receipt #${r.manualReceiptNo} requires manager authorization.',
-                  style: GoogleFonts.inter(fontSize: 12, color: AppTheme.textDark),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                isSi
+                    ? 'අංක #${r.manualReceiptNo} රිසිට්පත නැවත මුද්‍රණය කිරීමට හේතුව ඇතුළත් කරන්න.'
+                    : 'Enter a reason to reprint receipt #${r.manualReceiptNo} (audit logged).',
+                style: GoogleFonts.inter(fontSize: 12, color: AppTheme.textDark),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: reasonController,
+                decoration: InputDecoration(
+                  labelText: isSi ? 'නැවත මුද්‍රණයට හේතුව (විගණනය වේ)' : 'Reprint Reason (Audit Logged)',
+                  hintText: isSi ? 'උදා. මුද්‍රණ දෝෂය' : 'e.g. Printer error',
                 ),
-                const SizedBox(height: 12),
-
-                // Official Notice Banner (OTP is NOT shown inside the app)
-                Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFEFF6FF),
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: const Color(0xFFBFDBFE)),
-                  ),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Icon(Icons.send_rounded, size: 18, color: Color(0xFF2563EB)),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              isSi
-                                  ? 'OTP අංකය Management Team වෙත යොමු කරන ලදී.'
-                                  : 'OTP has been sent to the Management Team.',
-                              style: GoogleFonts.inter(
-                                fontSize: 12,
-                                fontWeight: FontWeight.bold,
-                                color: const Color(0xFF1E3A8A),
-                              ),
-                            ),
-                            const SizedBox(height: 3),
-                            Text(
-                              isSi
-                                  ? 'මුද්‍රණය සඳහා Management Team එකෙන් ලැබෙන ඉලක්කම් 6 ක OTP අංකය පහතින් ඇතුළත් කරන්න.'
-                                  : 'Please obtain the 6-digit authorization OTP from Management and enter it below.',
-                              style: GoogleFonts.inter(fontSize: 11, color: const Color(0xFF3B82F6), height: 1.3),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 14),
-
-                TextField(
-                  controller: otpController,
-                  keyboardType: TextInputType.number,
-                  maxLength: 6,
-                  textAlign: TextAlign.center,
-                  style: GoogleFonts.outfit(fontSize: 22, fontWeight: FontWeight.bold, letterSpacing: 8),
-                  decoration: InputDecoration(
-                    hintText: '000000',
-                    labelText: LocalizationService.tr('enter_otp', lang: lang),
-                  ),
-                ),
-                const SizedBox(height: 8),
-
-                TextField(
-                  controller: reasonController,
-                  decoration: InputDecoration(
-                    labelText: isSi ? 'නැවත මුද්‍රණයට හේතුව (විගණනය වේ)' : 'Reprint Reason (Audit Logged)',
-                    hintText: isSi ? 'උදා. මුද්‍රණ දෝෂය' : 'e.g. Printer error',
-                  ),
-                ),
-              ],
-            ),
+              ),
+            ],
           ),
           actions: [
             TextButton(
-              onPressed: isVerifying ? null : () => Navigator.pop(dlgContext),
+              onPressed: () => Navigator.pop(dlgCtx, false),
               child: Text(LocalizationService.tr('cancel', lang: lang)),
             ),
-            ElevatedButton(
-              onPressed: isVerifying
-                  ? null
-                  : () async {
-                      final entered = otpController.text.trim();
-                      final reason = reasonController.text.trim();
-                      if (entered.length != 6) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            content: Text(isSi ? 'කරුණාකර ඉලක්කම් 6ක OTP අංකය ඇතුළත් කරන්න.' : 'Please enter the 6-digit OTP code.'),
-                            backgroundColor: AppTheme.dangerRed,
-                          ),
-                        );
-                        return;
-                      }
-
-                      setDlgState(() => isVerifying = true);
-                      bool isValid = false;
-                      try {
-                        final res = await appState.verifyStatementOtp(entered);
-                        if (res['success'] == true) {
-                          isValid = true;
-                        }
-                      } catch (_) {}
-                      if (!isValid) {
-                        isValid = OtpService.verifyOtp(entered);
-                      }
-
-                      if (!dlgContext.mounted) return;
-                      if (!isValid) {
-                        setDlgState(() => isVerifying = false);
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            content: Text(isSi ? 'වැරදි හෝ කල් ඉකුත් වූ OTP අංකයකි.' : 'Invalid or expired OTP. Access denied.'),
-                            backgroundColor: AppTheme.dangerRed,
-                          ),
-                        );
-                        return;
-                      }
-
-                      Navigator.pop(dlgContext); // close OTP dialog
-
-                      // Execute reprint with audit
-                      appState.reprintReceiptWithOtp(
-                        receiptNo: r.manualReceiptNo,
-                        enteredOtp: entered,
-                        reason: reason.isNotEmpty ? reason : 'Authorized reprint',
-                      );
-
-                // Trigger print with duplicate watermark and selected copy mode
-                final printed = await ReceiptPrinterService.printReceiptDirect(r, isReprint: true, copyMode: copyMode);
-
-                if (context.mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text(
-                        printed
-                            ? (isSi
-                                ? 'අංක #${r.manualReceiptNo} රිසිට්පත සාර්ථකව නැවත මුද්‍රණය කරන ලදී.'
-                                : 'Receipt #${r.manualReceiptNo} reprinted and logged to audit trail.')
-                            : (isSi
-                                ? 'මුද්‍රණ යන්ත්‍රය (MTP-3) සම්බන්ධ කරගත නොහැකි විය. කරුණාකර Printer එක On කර ඇත්දැයි බලන්න.'
-                                : 'Could not connect to thermal printer. Please verify printer is ON.'),
-                      ),
-                      backgroundColor: printed ? AppTheme.successGreen : AppTheme.dangerRed,
-                    ),
-                  );
-                }
-              },
-              child: Text(LocalizationService.tr('verify_and_print', lang: lang)),
+            ElevatedButton.icon(
+              icon: const Icon(Icons.print_rounded, size: 18),
+              onPressed: () => Navigator.pop(dlgCtx, true),
+              label: Text(isSi ? 'දැන් මුද්‍රණය කරන්න' : 'Print Now'),
             ),
           ],
         ),
+      );
+      if (confirmed != true || !context.mounted) return;
+      final reason = reasonController.text.trim();
+      final approver = appState.collectorName.isNotEmpty ? appState.collectorName : appState.collectorId;
+      appState.recordAuthorizedReprint(
+        receiptNo: r.manualReceiptNo,
+        approvedBy: approver,
+        reason: reason.isNotEmpty ? reason : 'Authorized reprint',
+      );
+      final printed = await ReceiptPrinterService.printReceiptDirect(r, isReprint: true, copyMode: copyMode);
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              printed
+                  ? (isSi
+                      ? 'අංක #${r.manualReceiptNo} රිසිට්පත සාර්ථකව නැවත මුද්‍රණය කරන ලදී.'
+                      : 'Receipt #${r.manualReceiptNo} reprinted and logged to audit trail.')
+                  : (isSi
+                      ? 'මුද්‍රණ යන්ත්‍රය (MTP-3) සම්බන්ධ කරගත නොහැකි විය. කරුණාකර Printer එක On කර ඇත්දැයි බලන්න.'
+                      : 'Could not connect to thermal printer. Please verify printer is ON.'),
+            ),
+            backgroundColor: printed ? AppTheme.successGreen : AppTheme.dangerRed,
+          ),
+        );
+      }
+      return;
+    }
+
+    final result = await showDialog<_ReprintApprovalOutcome>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => _ReprintApprovalDialog(
+        receipt: r,
+        appState: appState,
+        lang: lang,
+        copyMode: copyMode,
       ),
     );
+
+    if (result == null || !result.approved || !context.mounted) return;
+
+    if (result.requestId > 0) {
+      await appState.consumeReprintApproval(result.requestId);
+    }
+
+    appState.recordAuthorizedReprint(
+      receiptNo: r.manualReceiptNo,
+      approvedBy: result.approvedBy,
+      reason: result.reason,
+    );
+
+    final printed = await ReceiptPrinterService.printReceiptDirect(r, isReprint: true, copyMode: copyMode);
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            printed
+                ? (isSi
+                    ? 'අංක #${r.manualReceiptNo} රිසිට්පත සාර්ථකව නැවත මුද්‍රණය කරන ලදී.'
+                    : 'Receipt #${r.manualReceiptNo} reprinted and logged to audit trail.')
+                : (isSi
+                    ? 'මුද්‍රණ යන්ත්‍රය (MTP-3) සම්බන්ධ කරගත නොහැකි විය. කරුණාකර Printer එක On කර ඇත්දැයි බලන්න.'
+                    : 'Could not connect to thermal printer. Please verify printer is ON.'),
+          ),
+          backgroundColor: printed ? AppTheme.successGreen : AppTheme.dangerRed,
+        ),
+      );
+    }
   }
 }
 
@@ -954,7 +891,7 @@ class _ReceiptDetailsSheetState extends State<_ReceiptDetailsSheet> {
                         ),
                         const SizedBox(height: 16),
 
-                        // Section 2.2 Page 5 & Section 6: Controlled Reprint with OTP
+                        // Controlled Reprint with Supervisor Approval
                         Container(
                           padding: const EdgeInsets.all(14),
                           decoration: BoxDecoration(
@@ -967,17 +904,25 @@ class _ReceiptDetailsSheetState extends State<_ReceiptDetailsSheet> {
                             children: [
                               Row(
                                 children: [
-                                  const Icon(Icons.security, color: Color(0xFFD97706), size: 18),
+                                  const Icon(Icons.supervisor_account_rounded, color: Color(0xFFD97706), size: 18),
                                   const SizedBox(width: 8),
                                   Text(
-                                    LocalizationService.tr('otp_required', lang: widget.lang),
+                                    (widget.appState.isAdmin || widget.appState.isManager || widget.appState.isSupervisor)
+                                        ? (isSi ? 'සුපර්වයිසර් / කළමනාකරු අනුමැතිය' : 'Supervisor / Manager Direct Reprint')
+                                        : (isSi ? 'සුපර්වයිසර් අනුමැතිය අවශ්‍යයි' : 'Supervisor Approval Required'),
                                     style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.bold, color: const Color(0xFF92400E)),
                                   ),
                                 ],
                               ),
                               const SizedBox(height: 4),
                               Text(
-                                LocalizationService.tr('otp_sub', lang: widget.lang),
+                                (widget.appState.isAdmin || widget.appState.isManager || widget.appState.isSupervisor)
+                                    ? (isSi
+                                        ? 'ඔබට කෙලින්ම රිසිට්පත නැවත මුද්‍රණය කළ හැක.'
+                                        : 'You can reprint this receipt directly with an audit reason.')
+                                    : (isSi
+                                        ? 'නැවත මුද්‍රණය කිරීම සඳහා ඔබගේ සුපර්වයිසර් වෙත ඉල්ලීමක් යොමු කර අනුමැතිය ලබාගත යුතුය.'
+                                        : 'Reprinting requires approval from your assigned supervisor.'),
                                 style: GoogleFonts.inter(fontSize: 11, color: const Color(0xFF78350F)),
                               ),
                             ],
@@ -985,9 +930,9 @@ class _ReceiptDetailsSheetState extends State<_ReceiptDetailsSheet> {
                         ),
                         const SizedBox(height: 14),
 
-                        // Reprint with OTP button
+                        // Reprint button
                         ElevatedButton.icon(
-                          icon: const Icon(Icons.vpn_key, size: 18),
+                          icon: const Icon(Icons.print_rounded, size: 18),
                           label: Text(
                             _selectedCopyTab == 1
                                 ? (isSi ? 'Customer Copy පමණක් නැවත මුද්‍රණය' : 'Reprint Customer Copy Only')
@@ -1032,6 +977,313 @@ class _ReceiptDetailsSheetState extends State<_ReceiptDetailsSheet> {
           ],
         ),
       ),
+    );
+  }
+}
+
+class _ReprintApprovalOutcome {
+  final bool approved;
+  final int requestId;
+  final String approvedBy;
+  final String reason;
+
+  const _ReprintApprovalOutcome({
+    required this.approved,
+    required this.requestId,
+    required this.approvedBy,
+    required this.reason,
+  });
+}
+
+class _ReprintApprovalDialog extends StatefulWidget {
+  final Receipt receipt;
+  final AppState appState;
+  final String lang;
+  final ReceiptCopyMode copyMode;
+
+  const _ReprintApprovalDialog({
+    required this.receipt,
+    required this.appState,
+    required this.lang,
+    required this.copyMode,
+  });
+
+  @override
+  State<_ReprintApprovalDialog> createState() => _ReprintApprovalDialogState();
+}
+
+class _ReprintApprovalDialogState extends State<_ReprintApprovalDialog> {
+  late final TextEditingController _reasonController;
+  Timer? _pollTimer;
+
+  bool _isSending = false;
+  bool _isWaiting = false;
+  bool _isRejected = false;
+  int _requestId = 0;
+  String _managerName = 'Supervisor';
+  String? _rejectedBy;
+  String? _errorMsg;
+
+  @override
+  void initState() {
+    super.initState();
+    final isSi = widget.lang == 'si';
+    _reasonController = TextEditingController(
+      text: isSi ? 'මුද්‍රණ යන්ත්‍ර දෝෂය හෝ හානි වූ මුල් පිටපත' : 'Printer paper jam or damaged original',
+    );
+  }
+
+  @override
+  void dispose() {
+    _pollTimer?.cancel();
+    _reasonController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _sendRequest() async {
+    if (_isSending) return;
+    final reason = _reasonController.text.trim();
+    setState(() {
+      _isSending = true;
+      _errorMsg = null;
+      _isRejected = false;
+    });
+
+    final res = await widget.appState.requestReprintApproval(
+      receipt: widget.receipt,
+      copyMode: widget.copyMode.name,
+      reason: reason.isNotEmpty ? reason : 'Authorized reprint',
+    );
+
+    if (!mounted) return;
+    if (res['success'] != true) {
+      setState(() {
+        _isSending = false;
+        _errorMsg = res['error']?.toString() ?? 'Could not send reprint request.';
+      });
+      return;
+    }
+
+    final int reqId = res['requestId'] is int
+        ? res['requestId'] as int
+        : int.tryParse(res['requestId']?.toString() ?? '0') ?? 0;
+    final String mgrName = res['managerName']?.toString() ?? 'Supervisor';
+
+    if (res['isApproved'] == true) {
+      Navigator.pop(
+        context,
+        _ReprintApprovalOutcome(
+          approved: true,
+          requestId: reqId,
+          approvedBy: res['approvedBy']?.toString() ?? mgrName,
+          reason: reason.isNotEmpty ? reason : 'Authorized reprint',
+        ),
+      );
+      return;
+    }
+
+    setState(() {
+      _isSending = false;
+      _isWaiting = true;
+      _requestId = reqId;
+      _managerName = mgrName;
+    });
+
+    _startPolling();
+  }
+
+  void _startPolling() {
+    _pollTimer?.cancel();
+    _pollTimer = Timer.periodic(const Duration(seconds: 3), (_) => _checkStatus());
+  }
+
+  Future<void> _checkStatus() async {
+    if (_requestId <= 0 || !mounted) return;
+    final status = await widget.appState.checkReprintRequestStatus(_requestId);
+    if (!mounted) return;
+
+    if (status['isApproved'] == true) {
+      _pollTimer?.cancel();
+      final reason = _reasonController.text.trim();
+      Navigator.pop(
+        context,
+        _ReprintApprovalOutcome(
+          approved: true,
+          requestId: _requestId,
+          approvedBy: status['approvedBy']?.toString() ?? _managerName,
+          reason: reason.isNotEmpty ? reason : 'Authorized reprint',
+        ),
+      );
+    } else if (status['isRejected'] == true) {
+      _pollTimer?.cancel();
+      setState(() {
+        _isWaiting = false;
+        _isRejected = true;
+        _rejectedBy = status['approvedBy']?.toString() ?? _managerName;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isSi = widget.lang == 'si';
+    return AlertDialog(
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      title: Row(
+        children: [
+          Icon(
+            _isRejected
+                ? Icons.block_rounded
+                : (_isWaiting ? Icons.hourglass_top_rounded : Icons.supervisor_account_rounded),
+            color: _isRejected ? AppTheme.dangerRed : AppTheme.primaryBlue,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              _isRejected
+                  ? (isSi ? 'ඉල්ලීම ප්‍රතික්ෂේප විය' : 'Request Rejected')
+                  : (_isWaiting
+                      ? (isSi ? 'අනුමැතිය අපේක්ෂාවෙන්...' : 'Waiting for Approval')
+                      : (isSi ? 'සුපර්වයිසර් අවසරය ඉල්ලන්න' : 'Request Supervisor Approval')),
+              style: GoogleFonts.outfit(fontWeight: FontWeight.bold, fontSize: 17),
+            ),
+          ),
+        ],
+      ),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Receipt #${widget.receipt.manualReceiptNo} • ${widget.receipt.customerName}',
+              style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w600, color: AppTheme.textDark),
+            ),
+            const SizedBox(height: 12),
+            if (!_isWaiting && !_isRejected) ...[
+              Container(
+                padding: const EdgeInsets.all(11),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFEFF6FF),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: const Color(0xFFBFDBFE)),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(Icons.send_rounded, size: 17, color: Color(0xFF2563EB)),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        isSi
+                            ? 'මෙම රිසිට්පත නැවත මුද්‍රණය කිරීමට ඔබට පවරා ඇති සුපර්වයිසර් වෙත අනුමැති ඉල්ලීම යවනු ලැබේ.'
+                            : 'A reprint approval request will be sent to your assigned supervisor. Printing starts automatically once approved.',
+                        style: GoogleFonts.inter(fontSize: 11, color: const Color(0xFF1E3A8A), height: 1.35),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _reasonController,
+                decoration: InputDecoration(
+                  labelText: isSi ? 'නැවත මුද්‍රණයට හේතුව (විගණනය වේ)' : 'Reprint Reason (Audit Logged)',
+                  hintText: isSi ? 'උදා. මුද්‍රණ දෝෂය' : 'e.g. Printer error',
+                ),
+              ),
+              if (_errorMsg != null) ...[
+                const SizedBox(height: 10),
+                Text(
+                  _errorMsg!,
+                  style: GoogleFonts.inter(fontSize: 11.5, color: AppTheme.dangerRed, fontWeight: FontWeight.w600),
+                ),
+              ],
+            ] else if (_isWaiting) ...[
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFF0FDF4),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: const Color(0xFF86EFAC)),
+                ),
+                child: Row(
+                  children: [
+                    const SizedBox(
+                      width: 22,
+                      height: 22,
+                      child: CircularProgressIndicator(strokeWidth: 2.5, color: Color(0xFF16A34A)),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            isSi
+                                ? '$_managerName වෙත ඉල්ලීම යවන ලදී'
+                                : 'Approval request sent to $_managerName',
+                            style: GoogleFonts.inter(fontSize: 12.5, fontWeight: FontWeight.bold, color: const Color(0xFF166534)),
+                          ),
+                          const SizedBox(height: 3),
+                          Text(
+                            isSi
+                                ? 'අනුමැතිය ලැබුණු වහාම මුද්‍රණය ස්වයංක්‍රීයව ආරම්භ වේ.'
+                                : 'Printing will start automatically once approved.',
+                            style: GoogleFonts.inter(fontSize: 11, color: const Color(0xFF15803D)),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ] else if (_isRejected) ...[
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFEF2F2),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: const Color(0xFFFCA5A5)),
+                ),
+                child: Text(
+                  isSi
+                      ? '${_rejectedBy ?? 'Supervisor'} විසින් මෙම නැවත මුද්‍රණ ඉල්ලීම ප්‍රතික්ෂේප කරන ලදී.'
+                      : 'This reprint request was rejected by ${_rejectedBy ?? 'Supervisor'}.',
+                  style: GoogleFonts.inter(fontSize: 12, color: const Color(0xFF991B1B), fontWeight: FontWeight.w600),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text(_isRejected
+              ? (isSi ? 'වසන්න' : 'Close')
+              : LocalizationService.tr('cancel', lang: widget.lang)),
+        ),
+        if (!_isWaiting && !_isRejected)
+          ElevatedButton.icon(
+            icon: _isSending
+                ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                : const Icon(Icons.send_rounded, size: 17),
+            onPressed: _isSending ? null : _sendRequest,
+            label: Text(isSi ? 'සුපර්වයිසර් වෙත යවන්න' : 'Send Request to Supervisor'),
+          )
+        else if (_isWaiting)
+          ElevatedButton.icon(
+            icon: const Icon(Icons.refresh_rounded, size: 17),
+            onPressed: _checkStatus,
+            label: Text(isSi ? 'දැන් පරීක්ෂා කරන්න' : 'Check Now'),
+          )
+        else if (_isRejected)
+          ElevatedButton.icon(
+            icon: const Icon(Icons.refresh_rounded, size: 17),
+            onPressed: _sendRequest,
+            label: Text(isSi ? 'නැවත යවන්න' : 'Send Again'),
+          ),
+      ],
     );
   }
 }

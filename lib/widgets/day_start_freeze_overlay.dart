@@ -15,7 +15,6 @@ class DayStartFreezeOverlay extends StatefulWidget {
 }
 
 class _DayStartFreezeOverlayState extends State<DayStartFreezeOverlay> with SingleTickerProviderStateMixin {
-  final _otpController = TextEditingController();
   late AnimationController _animController;
   late Animation<double> _pulseAnimation;
 
@@ -34,25 +33,8 @@ class _DayStartFreezeOverlayState extends State<DayStartFreezeOverlay> with Sing
 
   @override
   void dispose() {
-    _otpController.dispose();
     _animController.dispose();
     super.dispose();
-  }
-
-  void _handleRequestOtp(AppState appState, String lang) async {
-    final success = await appState.requestDayStartOtp();
-    if (mounted && success) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            LocalizationService.tr('otp_sent_to_mgmt', lang: lang),
-            style: GoogleFonts.inter(fontWeight: FontWeight.w600),
-          ),
-          backgroundColor: const Color(0xFF059669),
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
-    }
   }
 
   void _handleRequestManagerAccess(AppState appState, String lang) async {
@@ -102,47 +84,6 @@ class _DayStartFreezeOverlayState extends State<DayStartFreezeOverlay> with Sing
           ),
         );
       }
-    }
-  }
-
-  void _handleStartDay(AppState appState, String lang) async {
-    final otp = _otpController.text.trim();
-    if (otp.length != 6) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            lang == 'si'
-                ? 'කරුණාකර අංක 6 කින් යුත් නිවැරදි OTP කේතය ඇතුළත් කරන්න.'
-                : 'Please enter a valid 6-digit OTP code.',
-          ),
-          backgroundColor: AppTheme.dangerRed,
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
-      return;
-    }
-
-    final success = await appState.startDayWithOtp(otp);
-    if (mounted && success) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Row(
-            children: [
-              const Icon(Icons.check_circle, color: Colors.white),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  LocalizationService.tr('day_started_success', lang: lang),
-                  style: GoogleFonts.inter(fontWeight: FontWeight.w600),
-                ),
-              ),
-            ],
-          ),
-          backgroundColor: const Color(0xFF059669),
-          behavior: SnackBarBehavior.floating,
-          duration: const Duration(seconds: 4),
-        ),
-      );
     }
   }
 
@@ -597,98 +538,7 @@ class _DayStartFreezeOverlayState extends State<DayStartFreezeOverlay> with Sing
 
                                 const SizedBox(height: 16),
 
-                                // OR DIVIDER
-                                Row(
-                                  children: [
-                                    const Expanded(child: Divider(color: Color(0x3364748B))),
-                                    Padding(
-                                      padding: const EdgeInsets.symmetric(horizontal: 10),
-                                      child: Text(
-                                        LocalizationService.tr('or_use_otp', lang: lang),
-                                        style: GoogleFonts.inter(
-                                          fontSize: 10,
-                                          fontWeight: FontWeight.bold,
-                                          color: const Color(0xFF64748B),
-                                          letterSpacing: 0.5,
-                                        ),
-                                      ),
-                                    ),
-                                    const Expanded(child: Divider(color: Color(0x3364748B))),
-                                  ],
-                                ),
-                                const SizedBox(height: 14),
-
-                                // Request OTP from Management Button
-                                OutlinedButton.icon(
-                                  onPressed: appState.isRequestingDayStartOtp
-                                      ? null
-                                      : () => _handleRequestOtp(appState, lang),
-                                  icon: appState.isRequestingDayStartOtp
-                                      ? const SizedBox(
-                                          width: 18,
-                                          height: 18,
-                                          child: CircularProgressIndicator(
-                                            strokeWidth: 2,
-                                            valueColor: AlwaysStoppedAnimation<Color>(Color(0xFF38BDF8)),
-                                          ),
-                                        )
-                                      : const Icon(Icons.send_rounded, size: 18, color: Color(0xFF38BDF8)),
-                                  label: Text(
-                                    appState.isRequestingDayStartOtp
-                                        ? (isSi ? 'OTP ඉල්ලුම් කරමින්...' : 'Requesting OTP...')
-                                        : LocalizationService.tr('req_otp_management', lang: lang),
-                                    style: GoogleFonts.inter(
-                                      fontSize: 13,
-                                      fontWeight: FontWeight.w600,
-                                      color: const Color(0xFF38BDF8),
-                                    ),
-                                  ),
-                                  style: OutlinedButton.styleFrom(
-                                    padding: const EdgeInsets.symmetric(vertical: 14),
-                                    side: const BorderSide(color: Color(0x6638BDF8), width: 1.2),
-                                    backgroundColor: const Color(0x140284C7),
-                                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                                  ),
-                                ),
-                                const SizedBox(height: 14),
-
-                                // Dispatched Notice Pill
-                                if (appState.dayStartOtpDispatched) ...[
-                                  Container(
-                                    padding: const EdgeInsets.all(12),
-                                    decoration: BoxDecoration(
-                                      color: const Color(0x1F059669),
-                                      borderRadius: BorderRadius.circular(12),
-                                      border: Border.all(
-                                        color: const Color(0x55059669),
-                                        width: 1,
-                                      ),
-                                    ),
-                                    child: Row(
-                                      children: [
-                                        const Icon(
-                                          Icons.check_circle_rounded,
-                                          color: Color(0xFF34D399),
-                                          size: 18,
-                                        ),
-                                        const SizedBox(width: 8),
-                                        Expanded(
-                                          child: Text(
-                                            LocalizationService.tr('otp_sent_to_mgmt', lang: lang),
-                                            style: GoogleFonts.inter(
-                                              fontSize: 11.5,
-                                              color: const Color(0xFF6EE7B7),
-                                              fontWeight: FontWeight.w500,
-                                            ),
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                  const SizedBox(height: 14),
-                                ],
-
-                                // Error Banner
+                                // Error Banner (if rejected or request failed)
                                 if (appState.dayStartError != null) ...[
                                   Container(
                                     padding: const EdgeInsets.all(12),
@@ -723,95 +573,6 @@ class _DayStartFreezeOverlayState extends State<DayStartFreezeOverlay> with Sing
                                   ),
                                   const SizedBox(height: 14),
                                 ],
-
-                                // 6-Digit OTP Text Field
-                                Container(
-                                  decoration: BoxDecoration(
-                                    color: const Color(0x1F0F172A),
-                                    borderRadius: BorderRadius.circular(14),
-                                    border: Border.all(
-                                      color: const Color(0x4464748B),
-                                      width: 1.2,
-                                    ),
-                                  ),
-                                  child: TextField(
-                                    controller: _otpController,
-                                    keyboardType: TextInputType.number,
-                                    maxLength: 6,
-                                    textAlign: TextAlign.center,
-                                    style: GoogleFonts.jetBrainsMono(
-                                      fontSize: 24,
-                                      fontWeight: FontWeight.bold,
-                                      letterSpacing: 10,
-                                      color: const Color(0xFF38BDF8),
-                                    ),
-                                    decoration: InputDecoration(
-                                      counterText: '',
-                                      hintText: '• • • • • •',
-                                      hintStyle: GoogleFonts.jetBrainsMono(
-                                        fontSize: 22,
-                                        letterSpacing: 8,
-                                        color: const Color(0x4494A3B8),
-                                      ),
-                                      contentPadding: const EdgeInsets.symmetric(vertical: 14, horizontal: 16),
-                                      border: InputBorder.none,
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(height: 18),
-
-                                // Start Day & Unlock App Button
-                                Container(
-                                  decoration: BoxDecoration(
-                                    borderRadius: BorderRadius.circular(14),
-                                    gradient: const LinearGradient(
-                                      colors: [
-                                        Color(0xFF0D9488), // Emerald / Teal
-                                        Color(0xFF0284C7), // Sky Blue
-                                      ],
-                                    ),
-                                    boxShadow: const [
-                                      BoxShadow(
-                                        color: Color(0x400284C7),
-                                        blurRadius: 18,
-                                        offset: Offset(0, 6),
-                                      ),
-                                    ],
-                                  ),
-                                  child: ElevatedButton.icon(
-                                    onPressed: appState.isVerifyingDayStartOtp
-                                        ? null
-                                        : () => _handleStartDay(appState, lang),
-                                    icon: appState.isVerifyingDayStartOtp
-                                        ? const SizedBox(
-                                            width: 18,
-                                            height: 18,
-                                            child: CircularProgressIndicator(
-                                              strokeWidth: 2,
-                                              valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
-                                            ),
-                                          )
-                                        : const Icon(Icons.lock_open_rounded, size: 20, color: Colors.white),
-                                    label: Text(
-                                      appState.isVerifyingDayStartOtp
-                                          ? (isSi ? 'සත්‍යාපනය කරමින්...' : 'Verifying & Unlocking...')
-                                          : LocalizationService.tr('start_day_unlock', lang: lang),
-                                      style: GoogleFonts.inter(
-                                        fontSize: 14,
-                                        fontWeight: FontWeight.bold,
-                                        color: Colors.white,
-                                        letterSpacing: 0.3,
-                                      ),
-                                    ),
-                                    style: ElevatedButton.styleFrom(
-                                      backgroundColor: Colors.transparent,
-                                      shadowColor: Colors.transparent,
-                                      padding: const EdgeInsets.symmetric(vertical: 16),
-                                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(height: 14),
 
                                 // Sign Out link
                                 Center(

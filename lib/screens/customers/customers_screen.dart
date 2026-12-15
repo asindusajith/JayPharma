@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:intl/intl.dart';
@@ -39,270 +40,22 @@ class _CustomersScreenState extends State<CustomersScreen> {
     super.dispose();
   }
 
-  /// Requires OTP verification for Normal Users (Admin bypassed)
-  Future<bool> _showOtpDialog(Customer customer) async {
+  /// Requires Supervisor Approval for Cash Collectors (Supervisors/Managers/Admins print directly)
+  Future<bool> _requestSupervisorStatementApproval(Customer customer) async {
     final appState = Provider.of<AppState>(context, listen: false);
-    final isSi = appState.currentLanguage == 'si';
-
-    // Show initial loading while generating OTP
-    showDialog(
+    final int? approvedReqId = await showDialog<int>(
       context: context,
       barrierDismissible: false,
-      builder: (ctx) => Center(
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(12),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.1),
-                blurRadius: 10,
-              ),
-            ],
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2)),
-              const SizedBox(width: 14),
-              Text(
-                isSi ? 'OTP අංකයක් ජනනය වෙමින් පවතී...' : 'Generating security OTP...',
-                style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w600, color: const Color(0xFF0F172A)),
-              ),
-            ],
-          ),
-        ),
+      builder: (_) => _StatementApprovalDialog(
+        customer: customer,
+        appState: appState,
       ),
     );
-
-    final otpRes = await appState.generateStatementOtp(customer);
-    if (!mounted) return false;
-    Navigator.pop(context); // close generating dialog
-
-    if (otpRes['success'] != true) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(otpRes['message']?.toString() ?? 'Failed to generate OTP.'),
-          backgroundColor: AppTheme.dangerRed,
-        ),
-      );
-      return false;
+    if (approvedReqId == null) return false;
+    if (approvedReqId > 0) {
+      await appState.consumeStatementApproval(approvedReqId);
     }
-
-    // Show interactive OTP entry dialog
-    final bool? isVerified = await showDialog<bool>(
-      context: context,
-      barrierDismissible: false,
-      builder: (ctx) {
-        final otpController = TextEditingController();
-        String? errorMessage;
-        bool isVerifying = false;
-
-        return StatefulBuilder(
-          builder: (context, setDialogState) {
-            return AlertDialog(
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-              contentPadding: const EdgeInsets.fromLTRB(20, 20, 20, 16),
-              title: Row(
-                children: [
-                  Container(
-                    padding: const EdgeInsets.all(8),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFEFF6FF),
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: const Icon(Icons.shield_outlined, color: Color(0xFF1D4ED8), size: 22),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          isSi ? 'OTP ආරක්ෂක තහවුරු කිරීම' : 'OTP Security Verification',
-                          style: GoogleFonts.outfit(fontSize: 16.5, fontWeight: FontWeight.bold, color: const Color(0xFF0F172A)),
-                        ),
-                        Text(
-                          isSi ? 'කළමනාකාරීත්ව අනුමැතිය අවශ්‍යයි' : 'Management Authorization Required',
-                          style: GoogleFonts.inter(fontSize: 11, color: const Color(0xFF1D4ED8), fontWeight: FontWeight.w600),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-              content: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Text(
-                      isSi
-                          ? 'මෙම පාරිභෝගිකයාගේ ගිණුම් ප්‍රකාශනය මුද්‍රණය කිරීමට කළමනාකාරීත්ව අනුමැතිය (Management Authorization) අවශ්‍ය වේ.'
-                          : 'Management authorization is required to print this customer statement.',
-                      style: GoogleFonts.inter(fontSize: 12.5, height: 1.35, color: const Color(0xFF334155)),
-                    ),
-                    const SizedBox(height: 12),
-
-                    // Official Notice Banner: OTP sent to Management Team
-                    Container(
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFEFF6FF),
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: const Color(0xFFBFDBFE)),
-                      ),
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Container(
-                            padding: const EdgeInsets.all(6),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFF2563EB),
-                              borderRadius: BorderRadius.circular(8),
-                            ),
-                            child: const Icon(Icons.send_rounded, size: 16, color: Colors.white),
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  isSi
-                                      ? 'OTP අංකය Management Team වෙත යොමු කරන ලදී.'
-                                      : 'OTP has been sent to the Management Team.',
-                                  style: GoogleFonts.inter(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.bold,
-                                    color: const Color(0xFF1E3A8A),
-                                  ),
-                                ),
-                                const SizedBox(height: 3),
-                                Text(
-                                  isSi
-                                      ? 'මුද්‍රණය සඳහා අනුමැතිය ලබා ගැනීමට Management Team එකෙන් ලැබෙන ඉලක්කම් 6 ක OTP අංකය ඇතුළත් කරන්න.'
-                                      : 'Please obtain the 6-digit authorization OTP from the Management Team and enter it below.',
-                                  style: GoogleFonts.inter(
-                                    fontSize: 11,
-                                    color: const Color(0xFF3B82F6),
-                                    height: 1.3,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-
-                    // OTP Input Box
-                    TextField(
-                      controller: otpController,
-                      keyboardType: TextInputType.number,
-                      textAlign: TextAlign.center,
-                      maxLength: 6,
-                      autofocus: true,
-                      style: GoogleFonts.robotoMono(
-                        fontSize: 22,
-                        fontWeight: FontWeight.bold,
-                        letterSpacing: 8,
-                        color: const Color(0xFF0F1E36),
-                      ),
-                      decoration: InputDecoration(
-                        counterText: '',
-                        hintText: '------',
-                        hintStyle: GoogleFonts.robotoMono(letterSpacing: 8, color: const Color(0xFFCBD5E1)),
-                        filled: true,
-                        fillColor: const Color(0xFFF8FAFC),
-                        contentPadding: const EdgeInsets.symmetric(vertical: 14),
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(12),
-                          borderSide: const BorderSide(color: Color(0xFFCBD5E1)),
-                        ),
-                        focusedBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(12),
-                          borderSide: const BorderSide(color: Color(0xFF2563EB), width: 2),
-                        ),
-                      ),
-                      onChanged: (val) {
-                        if (errorMessage != null) {
-                          setDialogState(() => errorMessage = null);
-                        }
-                      },
-                    ),
-
-                    if (errorMessage != null) ...[
-                      const SizedBox(height: 8),
-                      Text(
-                        errorMessage!,
-                        textAlign: TextAlign.center,
-                        style: GoogleFonts.inter(fontSize: 11.5, fontWeight: FontWeight.w600, color: const Color(0xFFDC2626)),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-              actions: [
-                TextButton(
-                  onPressed: isVerifying ? null : () => Navigator.pop(ctx, false),
-                  child: Text(
-                    isSi ? 'අවලංගු කරන්න' : 'Cancel',
-                    style: GoogleFonts.inter(color: const Color(0xFF64748B), fontWeight: FontWeight.w600),
-                  ),
-                ),
-                ElevatedButton(
-                  onPressed: isVerifying
-                      ? null
-                      : () async {
-                          final code = otpController.text.trim();
-                          if (code.length != 6) {
-                            setDialogState(() {
-                              errorMessage = isSi ? 'කරුණාකර ඉලක්කම් 6 ක OTP අංකය ඇතුළත් කරන්න.' : 'Please enter the 6-digit OTP code.';
-                            });
-                            return;
-                          }
-
-                          setDialogState(() {
-                            isVerifying = true;
-                            errorMessage = null;
-                          });
-
-                          final vRes = await appState.verifyStatementOtp(code);
-                          if (!ctx.mounted) return;
-
-                          if (vRes['success'] == true) {
-                            Navigator.pop(ctx, true);
-                          } else {
-                            setDialogState(() {
-                              isVerifying = false;
-                              errorMessage = vRes['message']?.toString() ?? (isSi ? 'වැරදි OTP අංකයකි.' : 'Invalid OTP code.');
-                            });
-                          }
-                        },
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFF0F1E36),
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                  ),
-                  child: isVerifying
-                      ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-                      : Text(
-                          isSi ? 'තහවුරු කරන්න' : 'Verify & Print',
-                          style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.bold),
-                        ),
-                ),
-              ],
-            );
-          },
-        );
-      },
-    );
-
-    return isVerified ?? false;
+    return true;
   }
 
   Future<void> _handlePrintCustomerStatement(Customer customer) async {
@@ -310,11 +63,11 @@ class _CustomersScreenState extends State<CustomersScreen> {
     final isSi = appState.currentLanguage == 'si';
     final currency = NumberFormat('#,##0.00', 'en_US');
 
-    // 0. Security Check: Normal Users require OTP verification before printing statement
-    if (!appState.isAdmin) {
-      final isOtpValid = await _showOtpDialog(customer);
+    // 0. Security Check: Cash Collectors require Supervisor approval before printing statement
+    if (!appState.isAdmin && !appState.isManager && !appState.isSupervisor) {
+      final isApproved = await _requestSupervisorStatementApproval(customer);
       if (!mounted) return;
-      if (!isOtpValid) return; // User cancelled or failed OTP verification
+      if (!isApproved) return;
     }
 
     // 1. Fetch invoices if not already cached
@@ -1268,6 +1021,271 @@ class _CustomersScreenState extends State<CustomersScreen> {
             ),
         ],
       ),
+    );
+  }
+}
+
+class _StatementApprovalDialog extends StatefulWidget {
+  final Customer customer;
+  final AppState appState;
+
+  const _StatementApprovalDialog({
+    required this.customer,
+    required this.appState,
+  });
+
+  @override
+  State<_StatementApprovalDialog> createState() => _StatementApprovalDialogState();
+}
+
+class _StatementApprovalDialogState extends State<_StatementApprovalDialog> {
+  late final TextEditingController _reasonController;
+  Timer? _pollTimer;
+
+  bool _isSending = false;
+  bool _isWaiting = false;
+  bool _isRejected = false;
+  int _requestId = 0;
+  String _managerName = 'Supervisor';
+  String? _rejectedBy;
+  String? _errorMsg;
+
+  @override
+  void initState() {
+    super.initState();
+    final isSi = widget.appState.currentLanguage == 'si';
+    _reasonController = TextEditingController(
+      text: isSi ? 'පාරිභෝගික ගිණුම් ප්‍රකාශනය ඉල්ලීය' : 'Customer requested account statement',
+    );
+  }
+
+  @override
+  void dispose() {
+    _pollTimer?.cancel();
+    _reasonController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _sendRequest() async {
+    if (_isSending) return;
+    final reason = _reasonController.text.trim();
+    setState(() {
+      _isSending = true;
+      _errorMsg = null;
+      _isRejected = false;
+    });
+
+    final res = await widget.appState.requestStatementApproval(
+      customer: widget.customer,
+      reason: reason.isNotEmpty ? reason : 'Customer statement print',
+    );
+
+    if (!mounted) return;
+    if (res['success'] != true) {
+      setState(() {
+        _isSending = false;
+        _errorMsg = res['error']?.toString() ?? 'Could not send statement request.';
+      });
+      return;
+    }
+
+    final int reqId = res['requestId'] is int
+        ? res['requestId'] as int
+        : int.tryParse(res['requestId']?.toString() ?? '0') ?? 0;
+    final String mgrName = res['managerName']?.toString() ?? 'Supervisor';
+
+    if (res['isApproved'] == true) {
+      Navigator.pop(context, reqId);
+      return;
+    }
+
+    setState(() {
+      _isSending = false;
+      _isWaiting = true;
+      _requestId = reqId;
+      _managerName = mgrName;
+    });
+
+    _pollTimer?.cancel();
+    _pollTimer = Timer.periodic(const Duration(seconds: 3), (_) => _checkStatus());
+  }
+
+  Future<void> _checkStatus() async {
+    if (_requestId <= 0 || !mounted) return;
+    final status = await widget.appState.checkStatementRequestStatus(_requestId);
+    if (!mounted) return;
+
+    if (status['isApproved'] == true) {
+      _pollTimer?.cancel();
+      Navigator.pop(context, _requestId);
+    } else if (status['isRejected'] == true) {
+      _pollTimer?.cancel();
+      setState(() {
+        _isWaiting = false;
+        _isRejected = true;
+        _rejectedBy = status['approvedBy']?.toString() ?? _managerName;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isSi = widget.appState.currentLanguage == 'si';
+    return AlertDialog(
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      title: Row(
+        children: [
+          Icon(
+            _isRejected
+                ? Icons.block_rounded
+                : (_isWaiting ? Icons.hourglass_top_rounded : Icons.supervisor_account_rounded),
+            color: _isRejected ? AppTheme.dangerRed : AppTheme.primaryBlue,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              _isRejected
+                  ? (isSi ? 'ඉල්ලීම ප්‍රතික්ෂේප විය' : 'Request Rejected')
+                  : (_isWaiting
+                      ? (isSi ? 'අනුමැතිය අපේක්ෂාවෙන්...' : 'Waiting for Approval')
+                      : (isSi ? 'සුපර්වයිසර් අවසරය ඉල්ලන්න' : 'Request Supervisor Approval')),
+              style: GoogleFonts.outfit(fontWeight: FontWeight.bold, fontSize: 17),
+            ),
+          ),
+        ],
+      ),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              '${widget.customer.name} (${widget.customer.code})',
+              style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w600, color: AppTheme.textDark),
+            ),
+            const SizedBox(height: 12),
+            if (!_isWaiting && !_isRejected) ...[
+              Container(
+                padding: const EdgeInsets.all(11),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFEFF6FF),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: const Color(0xFFBFDBFE)),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(Icons.send_rounded, size: 17, color: Color(0xFF2563EB)),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        isSi
+                            ? 'මෙම පාරිභෝගික ගිණුම් ප්‍රකාශනය මුද්‍රණය කිරීමට ඔබගේ සුපර්වයිසර් වෙත අනුමැති ඉල්ලීම යවනු ලැබේ.'
+                            : 'A statement print request will be sent to your assigned supervisor. Printing starts automatically once approved.',
+                        style: GoogleFonts.inter(fontSize: 11, color: const Color(0xFF1E3A8A), height: 1.35),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _reasonController,
+                decoration: InputDecoration(
+                  labelText: isSi ? 'හේතුව' : 'Reason',
+                  hintText: isSi ? 'උදා. පාරිභෝගිකයා ඉල්ලීය' : 'e.g. Customer requested statement',
+                ),
+              ),
+              if (_errorMsg != null) ...[
+                const SizedBox(height: 10),
+                Text(
+                  _errorMsg!,
+                  style: GoogleFonts.inter(fontSize: 11.5, color: AppTheme.dangerRed, fontWeight: FontWeight.w600),
+                ),
+              ],
+            ] else if (_isWaiting) ...[
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFF0FDF4),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: const Color(0xFF86EFAC)),
+                ),
+                child: Row(
+                  children: [
+                    const SizedBox(
+                      width: 22,
+                      height: 22,
+                      child: CircularProgressIndicator(strokeWidth: 2.5, color: Color(0xFF16A34A)),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            isSi
+                                ? '$_managerName වෙත ඉල්ලීම යවන ලදී'
+                                : 'Approval request sent to $_managerName',
+                            style: GoogleFonts.inter(fontSize: 12.5, fontWeight: FontWeight.bold, color: const Color(0xFF166534)),
+                          ),
+                          const SizedBox(height: 3),
+                          Text(
+                            isSi
+                                ? 'අනුමැතිය ලැබුණු වහාම මුද්‍රණය ස්වයංක්‍රීයව ආරම්භ වේ.'
+                                : 'Printing will start automatically once approved.',
+                            style: GoogleFonts.inter(fontSize: 11, color: const Color(0xFF15803D)),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ] else if (_isRejected) ...[
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFEF2F2),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: const Color(0xFFFCA5A5)),
+                ),
+                child: Text(
+                  isSi
+                      ? '${_rejectedBy ?? 'Supervisor'} විසින් මෙම ඉල්ලීම ප්‍රතික්ෂේප කරන ලදී.'
+                      : 'This statement print request was rejected by ${_rejectedBy ?? 'Supervisor'}.',
+                  style: GoogleFonts.inter(fontSize: 12, color: const Color(0xFF991B1B), fontWeight: FontWeight.w600),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text(_isRejected ? (isSi ? 'වසන්න' : 'Close') : (isSi ? 'අවලංගු කරන්න' : 'Cancel')),
+        ),
+        if (!_isWaiting && !_isRejected)
+          ElevatedButton.icon(
+            icon: _isSending
+                ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                : const Icon(Icons.send_rounded, size: 17),
+            onPressed: _isSending ? null : _sendRequest,
+            label: Text(isSi ? 'සුපර්වයිසර් වෙත යවන්න' : 'Send Request to Supervisor'),
+          )
+        else if (_isWaiting)
+          ElevatedButton.icon(
+            icon: const Icon(Icons.refresh_rounded, size: 17),
+            onPressed: _checkStatus,
+            label: Text(isSi ? 'දැන් පරීක්ෂා කරන්න' : 'Check Now'),
+          )
+        else if (_isRejected)
+          ElevatedButton.icon(
+            icon: const Icon(Icons.refresh_rounded, size: 17),
+            onPressed: _sendRequest,
+            label: Text(isSi ? 'නැවත යවන්න' : 'Send Again'),
+          ),
+      ],
     );
   }
 }

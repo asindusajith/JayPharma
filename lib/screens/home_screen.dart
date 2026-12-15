@@ -103,15 +103,17 @@ class _HomeScreenState extends State<HomeScreen> {
               ],
             ),
           ),
-          // Pending Access Requests Badge - MANAGERS & ADMIN
+          // Pending Access, Reprint & Statement Requests Badge - MANAGERS, SUPERVISORS & ADMIN
           if ((appState.isManager || appState.isAdmin || appState.isSupervisor) &&
-              appState.pendingAccessRequests.isNotEmpty)
+              (appState.pendingAccessRequests.isNotEmpty ||
+                  appState.pendingReprintRequests.isNotEmpty ||
+                  appState.pendingStatementRequests.isNotEmpty))
             Stack(
               alignment: Alignment.center,
               children: [
                 IconButton(
                   icon: const Icon(Icons.how_to_reg_rounded, color: Color(0xFF86EFAC)),
-                  tooltip: isSi ? 'දින ආරම්භක අවසර ඉල්ලීම්' : 'Day-Start Access Requests',
+                  tooltip: isSi ? 'අවසර ඉල්ලීම්' : 'Pending Approvals',
                   onPressed: () {},
                 ),
                 Positioned(
@@ -125,7 +127,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
                     constraints: const BoxConstraints(minWidth: 16, minHeight: 16),
                     child: Text(
-                      '${appState.pendingAccessRequests.length}',
+                      '${appState.pendingAccessRequests.length + appState.pendingReprintRequests.length + appState.pendingStatementRequests.length}',
                       style: const TextStyle(color: Colors.white, fontSize: 9, fontWeight: FontWeight.bold),
                       textAlign: TextAlign.center,
                     ),
@@ -539,6 +541,308 @@ class _HomeScreenState extends State<HomeScreen> {
                                   padding: EdgeInsets.zero,
                                   constraints: const BoxConstraints(),
                                   onPressed: () => appState.rejectCollectorAccessRequest(req.id),
+                                ),
+                              ],
+                            ),
+                          );
+                        }),
+                      ],
+                    ),
+                  ),
+                ],
+
+                // Pending Collector Receipt Reprint Requests Card (For Assigned Supervisors / Managers / Admins)
+                if ((appState.isManager || appState.isAdmin || appState.isSupervisor) &&
+                    appState.pendingReprintRequests.isNotEmpty) ...[
+                  Container(
+                    margin: const EdgeInsets.only(bottom: 14),
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFFFFBEB),
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(color: const Color(0xFFFCD34D), width: 1.2),
+                      boxShadow: [
+                        BoxShadow(
+                          color: const Color(0xFFD97706).withValues(alpha: 0.08),
+                          blurRadius: 10,
+                          offset: const Offset(0, 3),
+                        ),
+                      ],
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Row(
+                              children: [
+                                Container(
+                                  padding: const EdgeInsets.all(6),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFFFEF3C7),
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                  child: const Icon(Icons.print_rounded, color: Color(0xFFB45309), size: 18),
+                                ),
+                                const SizedBox(width: 8),
+                                Text(
+                                  isSi ? 'රිසිට්පත් නැවත මුද්‍රණ ඉල්ලීම්' : 'Receipt Reprint Requests',
+                                  style: GoogleFonts.inter(fontSize: 13.5, fontWeight: FontWeight.bold, color: const Color(0xFF78350F)),
+                                ),
+                              ],
+                            ),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFFEF3C7),
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(color: const Color(0xFFFCD34D)),
+                              ),
+                              child: Text(
+                                '${appState.pendingReprintRequests.length} ${isSi ? 'අපේක්ෂිතයි' : 'Pending'}',
+                                style: GoogleFonts.inter(fontSize: 11, fontWeight: FontWeight.bold, color: const Color(0xFFB45309)),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                        ...appState.pendingReprintRequests.map((req) {
+                          return Container(
+                            margin: const EdgeInsets.only(bottom: 8),
+                            padding: const EdgeInsets.all(10),
+                            decoration: BoxDecoration(
+                              color: Colors.white,
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(color: const Color(0xFFE2E8F0)),
+                            ),
+                            child: Row(
+                              children: [
+                                Container(
+                                  width: 34,
+                                  height: 34,
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFFEFF6FF),
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                  child: const Icon(Icons.receipt_long_rounded, color: Color(0xFF2563EB), size: 18),
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        '${req.collectorName} (${req.collectorId})',
+                                        style: GoogleFonts.inter(fontSize: 12.5, fontWeight: FontWeight.bold, color: AppTheme.textDark),
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                      Text(
+                                        'Receipt #${req.receiptNo}${req.customerName.isNotEmpty ? ' • ${req.customerName}' : ''} • ${DateFormat('hh:mm a').format(req.createdAt)}',
+                                        style: GoogleFonts.inter(fontSize: 10.5, color: AppTheme.textMuted),
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                      if (req.reason.isNotEmpty)
+                                        Text(
+                                          req.reason,
+                                          style: GoogleFonts.inter(fontSize: 10, color: const Color(0xFF64748B)),
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                ElevatedButton.icon(
+                                  icon: const Icon(Icons.check, size: 14),
+                                  label: Text(
+                                    isSi ? 'අවසර දෙන්න' : 'Approve',
+                                    style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold),
+                                  ),
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor: const Color(0xFF16A34A),
+                                    foregroundColor: Colors.white,
+                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                    minimumSize: Size.zero,
+                                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                                    elevation: 0,
+                                  ),
+                                  onPressed: () async {
+                                    final ok = await appState.approveReprintRequest(req.id);
+                                    if (ok && context.mounted) {
+                                      ScaffoldMessenger.of(context).showSnackBar(
+                                        SnackBar(
+                                          content: Text(
+                                            isSi
+                                                ? '#${req.receiptNo} රිසිට්පත නැවත මුද්‍රණයට අවසර දෙන ලදී!'
+                                                : 'Reprint approved for Receipt #${req.receiptNo}!',
+                                          ),
+                                          backgroundColor: const Color(0xFF16A34A),
+                                          behavior: SnackBarBehavior.floating,
+                                        ),
+                                      );
+                                    }
+                                  },
+                                ),
+                                const SizedBox(width: 4),
+                                IconButton(
+                                  icon: const Icon(Icons.close, size: 16, color: Color(0xFFDC2626)),
+                                  tooltip: isSi ? 'ප්‍රතික්ෂේප කරන්න' : 'Reject',
+                                  padding: EdgeInsets.zero,
+                                  constraints: const BoxConstraints(),
+                                  onPressed: () => appState.rejectReprintRequest(req.id),
+                                ),
+                              ],
+                            ),
+                          );
+                        }),
+                      ],
+                    ),
+                  ),
+                ],
+
+                // Pending Collector Statement Print Requests Card (For Assigned Supervisors / Managers / Admins)
+                if ((appState.isManager || appState.isAdmin || appState.isSupervisor) &&
+                    appState.pendingStatementRequests.isNotEmpty) ...[
+                  Container(
+                    margin: const EdgeInsets.only(bottom: 14),
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFEFF6FF),
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(color: const Color(0xFF93C5FD), width: 1.2),
+                      boxShadow: [
+                        BoxShadow(
+                          color: const Color(0xFF2563EB).withValues(alpha: 0.08),
+                          blurRadius: 10,
+                          offset: const Offset(0, 3),
+                        ),
+                      ],
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Row(
+                              children: [
+                                Container(
+                                  padding: const EdgeInsets.all(6),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFFDBEAFE),
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                  child: const Icon(Icons.description_rounded, color: Color(0xFF1D4ED8), size: 18),
+                                ),
+                                const SizedBox(width: 8),
+                                Text(
+                                  isSi ? 'ප්‍රකාශන මුද්‍රණ ඉල්ලීම්' : 'Statement Print Requests',
+                                  style: GoogleFonts.inter(fontSize: 13.5, fontWeight: FontWeight.bold, color: const Color(0xFF1E3A8A)),
+                                ),
+                              ],
+                            ),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFDBEAFE),
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(color: const Color(0xFF93C5FD)),
+                              ),
+                              child: Text(
+                                '${appState.pendingStatementRequests.length} ${isSi ? 'අපේක්ෂිතයි' : 'Pending'}',
+                                style: GoogleFonts.inter(fontSize: 11, fontWeight: FontWeight.bold, color: const Color(0xFF1D4ED8)),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                        ...appState.pendingStatementRequests.map((req) {
+                          return Container(
+                            margin: const EdgeInsets.only(bottom: 8),
+                            padding: const EdgeInsets.all(10),
+                            decoration: BoxDecoration(
+                              color: Colors.white,
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(color: const Color(0xFFE2E8F0)),
+                            ),
+                            child: Row(
+                              children: [
+                                Container(
+                                  width: 34,
+                                  height: 34,
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFFEFF6FF),
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                  child: const Icon(Icons.storefront_rounded, color: Color(0xFF2563EB), size: 18),
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        '${req.collectorName} (${req.collectorId})',
+                                        style: GoogleFonts.inter(fontSize: 12.5, fontWeight: FontWeight.bold, color: AppTheme.textDark),
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                      Text(
+                                        '${req.customerName.isNotEmpty ? req.customerName : req.customerCode} (${req.customerCode}) • ${DateFormat('hh:mm a').format(req.createdAt)}',
+                                        style: GoogleFonts.inter(fontSize: 10.5, color: AppTheme.textMuted),
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                      if (req.reason.isNotEmpty)
+                                        Text(
+                                          req.reason,
+                                          style: GoogleFonts.inter(fontSize: 10, color: const Color(0xFF64748B)),
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                ElevatedButton.icon(
+                                  icon: const Icon(Icons.check, size: 14),
+                                  label: Text(
+                                    isSi ? 'අවසර දෙන්න' : 'Approve',
+                                    style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold),
+                                  ),
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor: const Color(0xFF16A34A),
+                                    foregroundColor: Colors.white,
+                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                    minimumSize: Size.zero,
+                                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                                    elevation: 0,
+                                  ),
+                                  onPressed: () async {
+                                    final ok = await appState.approveStatementRequest(req.id);
+                                    if (ok && context.mounted) {
+                                      ScaffoldMessenger.of(context).showSnackBar(
+                                        SnackBar(
+                                          content: Text(
+                                            isSi
+                                                ? '${req.customerName} ප්‍රකාශනය මුද්‍රණයට අවසර දෙන ලදී!'
+                                                : 'Statement print approved for ${req.customerName}!',
+                                          ),
+                                          backgroundColor: const Color(0xFF16A34A),
+                                          behavior: SnackBarBehavior.floating,
+                                        ),
+                                      );
+                                    }
+                                  },
+                                ),
+                                const SizedBox(width: 4),
+                                IconButton(
+                                  icon: const Icon(Icons.close, size: 16, color: Color(0xFFDC2626)),
+                                  tooltip: isSi ? 'ප්‍රතික්ෂේප කරන්න' : 'Reject',
+                                  padding: EdgeInsets.zero,
+                                  constraints: const BoxConstraints(),
+                                  onPressed: () => appState.rejectStatementRequest(req.id),
                                 ),
                               ],
                             ),

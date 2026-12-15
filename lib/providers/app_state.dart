@@ -17,6 +17,8 @@ import '../services/bluetooth_printer_service.dart';
 
 import '../models/app_user.dart';
 import '../models/collector_access_request.dart';
+import '../models/reprint_request.dart';
+import '../models/statement_print_request.dart';
 
 class DraftChequeItem {
   String bank;
@@ -166,9 +168,6 @@ class AppState extends ChangeNotifier {
   DateTime? dayEndFinalizedAt;
   String? dayStartLockReason; // 'NEW_DAY' or 'DAY_END_FINALIZED'
   bool isCheckingDayEndStatus = false;
-  bool isRequestingDayStartOtp = false;
-  bool isVerifyingDayStartOtp = false;
-  bool dayStartOtpDispatched = false;
   String? dayStartError;
 
   // Collector Day-Start Manager Access Request State
@@ -177,10 +176,13 @@ class AppState extends ChangeNotifier {
   String? accessRequestStatus; // 'PENDING', 'APPROVED', 'REJECTED'
   String? accessRequestManagerName;
   DateTime? accessRequestSentAt;
+  int? activeAccessRequestId;
   Timer? _accessStatusPollingTimer;
 
-  // Manager / Supervisor Pending Access Requests List
+  // Manager / Supervisor Pending Access, Reprint & Statement Requests Lists
   List<CollectorAccessRequest> pendingAccessRequests = [];
+  List<ReceiptReprintRequest> pendingReprintRequests = [];
+  List<StatementPrintRequest> pendingStatementRequests = [];
   bool isLoadingAccessRequests = false;
   Timer? _managerAccessPollingTimer;
 
@@ -395,7 +397,10 @@ class AppState extends ChangeNotifier {
     isLoggedIn = false;
     wasLoggedOutDueToInactivity = dueToInactivity;
     isWaitingForManagerApproval = false;
-    dayStartOtpDispatched = false;
+    activeAccessRequestId = null;
+    pendingAccessRequests.clear();
+    pendingReprintRequests.clear();
+    pendingStatementRequests.clear();
     dayStartError = null;
     currentUser = const AppUser(
       collectorId: '',
@@ -571,58 +576,15 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  // Request Admin Authorization OTP for sensitive operations like deleting/deactivating user
-  Future<bool> requestAdminDeleteOtp() async {
-    try {
-      final response = await http.post(
-        Uri.parse('$apiBaseUrl/users/request-delete-otp'),
-      ).timeout(const Duration(seconds: 5));
-
-      return response.statusCode == 200;
-    } catch (e) {
-      debugPrint('[Request Delete OTP Error]: $e');
-    }
-    return false;
-  }
-
-  /// Requests a reprint OTP from backend and saves to LastGeneratedOtp (never shown in app UI)
-  Future<bool> requestReprintOtp({
-    required String receiptNo,
-    required String customerName,
-  }) async {
-    try {
-      final res = await http.post(
-        Uri.parse('$apiBaseUrl/otp/generate'),
-        headers: {'Content-Type': 'application/json'},
-        body: jsonEncode({
-          'collectorId': currentUser.collectorId,
-          'customerCode': 'REPRINT_$receiptNo',
-          'customerName': '$customerName (Reprint #$receiptNo)',
-        }),
-      ).timeout(const Duration(seconds: 5));
-      return res.statusCode == 200;
-    } catch (e) {
-      debugPrint('[requestReprintOtp Error]: $e');
-      return false;
-    }
-  }
-
   // Activate / Deactivate User (no OTP required)
   Future<void> toggleUserStatus(String colId) async {
     if (!isAdmin) {
       throw Exception('Unauthorized: Only Admin accounts can activate or deactivate users.');
     }
     try {
-      var response = await http.put(
+      final response = await http.put(
         Uri.parse('$apiBaseUrl/users/$colId/status'),
       ).timeout(const Duration(seconds: 6));
-
-      // Fallback for older backend deployments before /status endpoint is deployed
-      if (response.statusCode == 404 || response.statusCode == 405) {
-        response = await http.delete(
-          Uri.parse('$apiBaseUrl/users/$colId?otp=998877'),
-        ).timeout(const Duration(seconds: 6));
-      }
 
       if (response.statusCode == 200) {
         _auditLogs.insert(0, AuditLog(
@@ -1649,22 +1611,21 @@ class AppState extends ChangeNotifier {
     return newReceipt;
   }
 
-  // --- Controlled Reprint with OTP (Page 5 & Section 2.5) ---
-  bool reprintReceiptWithOtp({
+  // --- Controlled Reprint with Supervisor Approval ---
+  bool recordAuthorizedReprint({
     required String receiptNo,
-    required String enteredOtp,
+    required String approvedBy,
     required String reason,
   }) {
     final index = _receipts.indexWhere((r) => r.manualReceiptNo == receiptNo);
     if (index == -1) return false;
 
-    // Audit and update reprint count
     final receipt = _receipts[index];
     receipt.reprintCount += 1;
     receipt.reprintHistory.add(ReprintRecord(
       timestamp: DateTime.now(),
       collectorId: collectorId,
-      otpUsed: enteredOtp,
+      otpUsed: 'SUP:$approvedBy',
       reason: reason,
     ));
 
@@ -1674,12 +1635,110 @@ class AppState extends ChangeNotifier {
       referenceNo: receiptNo,
       collectorId: collectorId,
       collectorName: collectorName,
-      details: 'Reprinted receipt #$receiptNo under OTP authorization. Reason: $reason',
+      details: 'Reprinted receipt #$receiptNo (Approved by $approvedBy). Reason: $reason',
       timestamp: DateTime.now(),
     ));
 
     notifyListeners();
     return true;
+  }
+
+  Future<Map<String, dynamic>> requestReprintApproval({
+    required Receipt receipt,
+    required String copyMode,
+    required String reason,
+  }) async {
+    try {
+      final response = await http.post(
+        Uri.parse('$apiBaseUrl/receipts/reprint-requests'),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({
+          'collectorId': currentUser.collectorId,
+          'receiptNo': receipt.manualReceiptNo,
+          'customerName': receipt.customerName,
+          'receiptAmount': receipt.totalAmount,
+          'copyMode': copyMode,
+          'reason': reason,
+        }),
+      ).timeout(const Duration(seconds: 8));
+      final data = jsonDecode(response.body) as Map<String, dynamic>;
+      if (response.statusCode == 200) return data;
+      return {'success': false, 'error': data['error'] ?? 'Request failed'};
+    } catch (e) {
+      debugPrint('[requestReprintApproval Error]: $e');
+      return {'success': false, 'error': 'Network error: $e'};
+    }
+  }
+
+  Future<Map<String, dynamic>> checkReprintRequestStatus(int requestId) async {
+    try {
+      final response = await http.get(
+        Uri.parse('$apiBaseUrl/receipts/reprint-requests/status/$requestId'),
+      ).timeout(const Duration(seconds: 5));
+      if (response.statusCode == 200) {
+        return jsonDecode(response.body) as Map<String, dynamic>;
+      }
+    } catch (e) {
+      debugPrint('[checkReprintRequestStatus Error]: $e');
+    }
+    return {'status': 'PENDING', 'isApproved': false, 'isRejected': false};
+  }
+
+  Future<void> consumeReprintApproval(int requestId) async {
+    try {
+      await http.post(
+        Uri.parse('$apiBaseUrl/receipts/reprint-requests/$requestId/consume'),
+      ).timeout(const Duration(seconds: 5));
+    } catch (_) {}
+  }
+
+  Future<bool> approveReprintRequest(int requestId) async {
+    try {
+      final response = await http.post(
+        Uri.parse('$apiBaseUrl/receipts/reprint-requests/$requestId/approve'),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({
+          'approverId': currentUser.fullName.isNotEmpty ? currentUser.fullName : currentUser.collectorId,
+        }),
+      ).timeout(const Duration(seconds: 8));
+      if (response.statusCode == 200) {
+        pendingReprintRequests.removeWhere((r) => r.id == requestId);
+        _auditLogs.insert(0, AuditLog(
+          id: 'AUD-${DateTime.now().millisecondsSinceEpoch}',
+          action: 'REPRINT_REQUEST_APPROVED',
+          referenceNo: 'REP-$requestId',
+          collectorId: collectorId,
+          collectorName: collectorName,
+          details: 'Approved receipt reprint request #$requestId',
+          timestamp: DateTime.now(),
+        ));
+        notifyListeners();
+        return true;
+      }
+    } catch (e) {
+      debugPrint('[approveReprintRequest Error]: $e');
+    }
+    return false;
+  }
+
+  Future<bool> rejectReprintRequest(int requestId) async {
+    try {
+      final response = await http.post(
+        Uri.parse('$apiBaseUrl/receipts/reprint-requests/$requestId/reject'),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({
+          'approverId': currentUser.fullName.isNotEmpty ? currentUser.fullName : currentUser.collectorId,
+        }),
+      ).timeout(const Duration(seconds: 8));
+      if (response.statusCode == 200) {
+        pendingReprintRequests.removeWhere((r) => r.id == requestId);
+        notifyListeners();
+        return true;
+      }
+    } catch (e) {
+      debugPrint('[rejectReprintRequest Error]: $e');
+    }
+    return false;
   }
 
   // --- Day-End Calculation & Submission (Section 3) ---
@@ -1817,10 +1876,13 @@ class AppState extends ChangeNotifier {
 
   // Finalize Day-End: locks payment recording and freezes app for this user
   Future<void> finalizeDayEndSummary(String notes) async {
+    stopAccessStatusPolling();
     isDayEndFinalized = true;
     dayStartLockReason = 'DAY_END_FINALIZED';
     dayEndFinalizedAt = DateTime.now();
-    dayStartOtpDispatched = false;
+    isWaitingForManagerApproval = false;
+    accessRequestStatus = null;
+    activeAccessRequestId = null;
     dayStartError = null;
 
     final summary = calculateDayEndSummary(dayEndFinalizedAt!);
@@ -1864,111 +1926,16 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  // Request OTP from Management to perform Day Start
-  Future<bool> requestDayStartOtp() async {
-    isRequestingDayStartOtp = true;
-    dayStartError = null;
-    notifyListeners();
-
-    try {
-      final response = await http.post(
-        Uri.parse('$apiBaseUrl/otp/generate'),
-        headers: {'Content-Type': 'application/json'},
-        body: jsonEncode({
-          'collectorId': currentUser.collectorId,
-          'customerCode': 'DAY_START',
-          'customerName': '${currentUser.fullName} Day Start',
-        }),
-      ).timeout(const Duration(seconds: 8));
-
-      isRequestingDayStartOtp = false;
-      if (response.statusCode == 200) {
-        dayStartOtpDispatched = true;
-        notifyListeners();
-        return true;
-      } else {
-        dayStartError = 'Failed to request OTP from server.';
-        notifyListeners();
-        return false;
-      }
-    } catch (e) {
-      isRequestingDayStartOtp = false;
-      dayStartError = 'Error requesting OTP: $e';
-      notifyListeners();
-      return false;
-    }
-  }
-
-  // Start Day with Verified OTP
-  Future<bool> startDayWithOtp(String otpCode) async {
-    final trimmedOtp = otpCode.trim();
-    if (trimmedOtp.length != 6) {
-      dayStartError = 'Please enter a valid 6-digit OTP.';
-      notifyListeners();
-      return false;
-    }
-
-    isVerifyingDayStartOtp = true;
-    dayStartError = null;
-    notifyListeners();
-
-    try {
-      // 1. Verify OTP with Backend
-      final verifyResponse = await http.post(
-        Uri.parse('$apiBaseUrl/otp/verify'),
-        headers: {'Content-Type': 'application/json'},
-        body: jsonEncode({
-          'collectorId': currentUser.collectorId,
-          'otpCode': trimmedOtp,
-        }),
-      ).timeout(const Duration(seconds: 8));
-
-      if (verifyResponse.statusCode != 200) {
-        try {
-          final body = jsonDecode(verifyResponse.body);
-          dayStartError = body['message'] ?? 'Invalid or expired OTP code.';
-        } catch (_) {
-          dayStartError = 'Invalid or expired OTP code.';
-        }
-        isVerifyingDayStartOtp = false;
-        notifyListeners();
-        return false;
-      }
-
-      // 2. Notify backend that day has started
-      try {
-        await http.post(
-          Uri.parse('$apiBaseUrl/dayend/start'),
-          headers: {'Content-Type': 'application/json'},
-          body: jsonEncode({
-            'collectorId': currentUser.collectorId,
-          }),
-        ).timeout(const Duration(seconds: 8));
-      } catch (_) {}
-
-      // 3. Clear local freeze state & record today as unlocked
-      await _unlockDaySessionLocally('OTP Authorization');
-      notifyListeners();
-      return true;
-    } catch (e) {
-      isVerifyingDayStartOtp = false;
-      dayStartError = 'Verification failed: $e';
-      notifyListeners();
-      return false;
-    }
-  }
-
   // Common local unlock helper
-  Future<void> _unlockDaySessionLocally([String method = 'Authorization']) async {
+  Future<void> _unlockDaySessionLocally([String method = 'Supervisor / Manager Approval']) async {
     final todayStr = DateFormat('yyyy-MM-dd').format(DateTime.now());
     isDayEndFinalized = false;
     dayEndFinalizedAt = null;
     dayStartLockReason = null;
-    dayStartOtpDispatched = false;
     dayStartError = null;
-    isVerifyingDayStartOtp = false;
     isWaitingForManagerApproval = false;
     accessRequestStatus = 'APPROVED';
+    activeAccessRequestId = null;
 
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('last_unlocked_day_${currentUser.collectorId}', todayStr);
@@ -1988,7 +1955,7 @@ class AppState extends ChangeNotifier {
 
   // --- Day-Start Manager Access Request Methods ---
 
-  // Request access from assigned Supervisor/Manager
+  // Request access from assigned Supervisor/Manager (NEVER auto-unlocks; always waits for explicit approval)
   Future<bool> requestDayStartAccess() async {
     isRequestingManagerApproval = true;
     dayStartError = null;
@@ -2008,17 +1975,12 @@ class AppState extends ChangeNotifier {
 
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
-        final bool isAlreadyApproved = data['isApproved'] == true;
         accessRequestManagerName = data['managerName']?.toString() ?? currentUser.managerName ?? 'Management';
-        accessRequestStatus = data['status']?.toString() ?? (isAlreadyApproved ? 'APPROVED' : 'PENDING');
+        accessRequestStatus = 'PENDING';
         accessRequestSentAt = DateTime.now();
-
-        if (isAlreadyApproved) {
-          await _unlockDaySessionLocally('Direct Manager Pre-Approval');
-          notifyListeners();
-          return true;
-        }
-
+        activeAccessRequestId = data['requestId'] is int
+            ? data['requestId'] as int
+            : int.tryParse(data['requestId']?.toString() ?? '');
         isWaitingForManagerApproval = true;
         notifyListeners();
         startAccessStatusPolling();
@@ -2039,14 +2001,18 @@ class AppState extends ChangeNotifier {
   // Poll / check status of access request for collector
   Future<bool> checkAccessRequestStatus() async {
     try {
+      final reqParam = activeAccessRequestId != null ? '?requestId=$activeAccessRequestId' : '';
       final response = await http.get(
-        Uri.parse('$apiBaseUrl/dayend/access-requests/status/${currentUser.collectorId}'),
+        Uri.parse('$apiBaseUrl/dayend/access-requests/status/${currentUser.collectorId}$reqParam'),
       ).timeout(const Duration(seconds: 5));
 
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
         final bool isApproved = data['isApproved'] == true;
-        final String status = data['status']?.toString() ?? 'NONE';
+        final String status = (data['status']?.toString() ?? 'NONE').toUpperCase();
+        final int? reqId = data['requestId'] is int
+            ? data['requestId'] as int
+            : int.tryParse(data['requestId']?.toString() ?? '');
         accessRequestStatus = status;
 
         if (data['managerName'] != null) {
@@ -2057,18 +2023,34 @@ class AppState extends ChangeNotifier {
           isWaitingForManagerApproval = true;
           startAccessStatusPolling();
           notifyListeners();
-        } else if (isApproved) {
+        } else if (isApproved &&
+            status == 'APPROVED' &&
+            (activeAccessRequestId == null || reqId == activeAccessRequestId)) {
           stopAccessStatusPolling();
+          if (reqId != null) {
+            try {
+              await http
+                  .post(Uri.parse('$apiBaseUrl/dayend/access-requests/$reqId/consume'))
+                  .timeout(const Duration(seconds: 4));
+            } catch (_) {}
+          }
           isWaitingForManagerApproval = false;
           accessRequestStatus = 'APPROVED';
-          await _unlockDaySessionLocally('Manager Direct Approval');
+          await _unlockDaySessionLocally('Supervisor / Manager Approval');
           notifyListeners();
           return true;
         } else if (status == 'REJECTED') {
           stopAccessStatusPolling();
           isWaitingForManagerApproval = false;
+          activeAccessRequestId = null;
           accessRequestStatus = 'REJECTED';
           dayStartError = 'Your access request was rejected by Management.';
+          notifyListeners();
+          return false;
+        } else if (status == 'EXPIRED' || status == 'CONSUMED' || status == 'NONE') {
+          stopAccessStatusPolling();
+          isWaitingForManagerApproval = false;
+          activeAccessRequestId = null;
           notifyListeners();
           return false;
         }
@@ -2095,30 +2077,55 @@ class AppState extends ChangeNotifier {
     _accessStatusPollingTimer = null;
   }
 
-  // Fetch pending access requests for Manager / Supervisor / Admin
+  // Fetch pending access & reprint requests for Manager / Supervisor / Admin
   Future<void> fetchPendingAccessRequests() async {
     if (!isManager && !isAdmin && !isSupervisor) return;
 
-    try {
-      isLoadingAccessRequests = true;
-      notifyListeners();
+    isLoadingAccessRequests = true;
+    notifyListeners();
 
-      final queryParam = isAdmin ? '' : '?managerId=${Uri.encodeComponent(currentUser.collectorId)}';
+    final queryParam = isAdmin ? '' : '?managerId=${Uri.encodeComponent(currentUser.collectorId)}';
+    try {
       final response = await http.get(
         Uri.parse('$apiBaseUrl/dayend/access-requests$queryParam'),
       ).timeout(const Duration(seconds: 6));
 
-      isLoadingAccessRequests = false;
       if (response.statusCode == 200) {
         final List<dynamic> list = jsonDecode(response.body);
         pendingAccessRequests = list.map((e) => CollectorAccessRequest.fromJson(e)).toList();
-        notifyListeners();
       }
     } catch (e) {
-      isLoadingAccessRequests = false;
       debugPrint('[fetchPendingAccessRequests Error]: $e');
-      notifyListeners();
     }
+
+    try {
+      final repRes = await http.get(
+        Uri.parse('$apiBaseUrl/receipts/reprint-requests$queryParam'),
+      ).timeout(const Duration(seconds: 6));
+
+      if (repRes.statusCode == 200) {
+        final List<dynamic> repList = jsonDecode(repRes.body);
+        pendingReprintRequests = repList.map((e) => ReceiptReprintRequest.fromJson(e)).toList();
+      }
+    } catch (e) {
+      debugPrint('[fetchPendingReprintRequests Error]: $e');
+    }
+
+    try {
+      final stmtRes = await http.get(
+        Uri.parse('$apiBaseUrl/customers/statement-requests$queryParam'),
+      ).timeout(const Duration(seconds: 6));
+
+      if (stmtRes.statusCode == 200) {
+        final List<dynamic> stmtList = jsonDecode(stmtRes.body);
+        pendingStatementRequests = stmtList.map((e) => StatementPrintRequest.fromJson(e)).toList();
+      }
+    } catch (e) {
+      debugPrint('[fetchPendingStatementRequests Error]: $e');
+    }
+
+    isLoadingAccessRequests = false;
+    notifyListeners();
   }
 
   void startManagerAccessPolling() {
@@ -2196,7 +2203,6 @@ class AppState extends ChangeNotifier {
   Future<void> unlockDayEndForTesting() async {
     isDayEndFinalized = false;
     dayEndFinalizedAt = null;
-    dayStartOtpDispatched = false;
     dayStartError = null;
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -2237,55 +2243,99 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  // --- OTP Access for Protected Operations (e.g. POS Statement Print for Normal Users) ---
-  /// Generates a new OTP for protected operations and saves to LastGeneratedOtp table
-  Future<Map<String, dynamic>> generateStatementOtp(Customer customer) async {
+  // --- Supervisor Approval for Customer Statement Print (Replaces OTP) ---
+  Future<Map<String, dynamic>> requestStatementApproval({
+    required Customer customer,
+    required String reason,
+  }) async {
     try {
       final res = await http.post(
-        Uri.parse('$apiBaseUrl/otp/generate'),
+        Uri.parse('$apiBaseUrl/customers/statement-requests'),
         headers: {'Content-Type': 'application/json'},
         body: jsonEncode({
           'collectorId': currentUser.collectorId,
           'customerCode': customer.code,
           'customerName': customer.name,
+          'reason': reason,
         }),
-      ).timeout(const Duration(seconds: 5));
-
-      if (res.statusCode == 200) {
-        return jsonDecode(res.body) as Map<String, dynamic>;
-      } else {
-        return {
-          'success': false,
-          'message': 'Failed to generate OTP: ${res.statusCode}',
-        };
-      }
+      ).timeout(const Duration(seconds: 8));
+      final data = jsonDecode(res.body) as Map<String, dynamic>;
+      if (res.statusCode == 200) return data;
+      return {'success': false, 'error': data['error'] ?? 'Request failed'};
     } catch (e) {
-      return {
-        'success': false,
-        'message': 'Network error: $e',
-      };
+      debugPrint('[requestStatementApproval Error]: $e');
+      return {'success': false, 'error': 'Network error: $e'};
     }
   }
 
-  /// Verifies entered OTP against LastGeneratedOtp table in database
-  Future<Map<String, dynamic>> verifyStatementOtp(String otpCode) async {
+  Future<Map<String, dynamic>> checkStatementRequestStatus(int requestId) async {
+    try {
+      final res = await http.get(
+        Uri.parse('$apiBaseUrl/customers/statement-requests/status/$requestId'),
+      ).timeout(const Duration(seconds: 5));
+      if (res.statusCode == 200) {
+        return jsonDecode(res.body) as Map<String, dynamic>;
+      }
+    } catch (e) {
+      debugPrint('[checkStatementRequestStatus Error]: $e');
+    }
+    return {'status': 'PENDING', 'isApproved': false, 'isRejected': false};
+  }
+
+  Future<void> consumeStatementApproval(int requestId) async {
+    try {
+      await http.post(
+        Uri.parse('$apiBaseUrl/customers/statement-requests/$requestId/consume'),
+      ).timeout(const Duration(seconds: 5));
+    } catch (_) {}
+  }
+
+  Future<bool> approveStatementRequest(int requestId) async {
     try {
       final res = await http.post(
-        Uri.parse('$apiBaseUrl/otp/verify'),
+        Uri.parse('$apiBaseUrl/customers/statement-requests/$requestId/approve'),
         headers: {'Content-Type': 'application/json'},
         body: jsonEncode({
-          'collectorId': currentUser.collectorId,
-          'otpCode': otpCode.trim(),
+          'approverId': currentUser.fullName.isNotEmpty ? currentUser.fullName : currentUser.collectorId,
         }),
-      ).timeout(const Duration(seconds: 5));
-
-      final data = jsonDecode(res.body) as Map<String, dynamic>;
-      return data;
+      ).timeout(const Duration(seconds: 8));
+      if (res.statusCode == 200) {
+        pendingStatementRequests.removeWhere((r) => r.id == requestId);
+        _auditLogs.insert(0, AuditLog(
+          id: 'AUD-${DateTime.now().millisecondsSinceEpoch}',
+          action: 'STATEMENT_REQUEST_APPROVED',
+          referenceNo: 'STMT-$requestId',
+          collectorId: collectorId,
+          collectorName: collectorName,
+          details: 'Approved customer statement print request #$requestId',
+          timestamp: DateTime.now(),
+        ));
+        notifyListeners();
+        return true;
+      }
     } catch (e) {
-      return {
-        'success': false,
-        'message': 'Verification network error: $e',
-      };
+      debugPrint('[approveStatementRequest Error]: $e');
     }
+    return false;
+  }
+
+  Future<bool> rejectStatementRequest(int requestId) async {
+    try {
+      final res = await http.post(
+        Uri.parse('$apiBaseUrl/customers/statement-requests/$requestId/reject'),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({
+          'approverId': currentUser.fullName.isNotEmpty ? currentUser.fullName : currentUser.collectorId,
+        }),
+      ).timeout(const Duration(seconds: 8));
+      if (res.statusCode == 200) {
+        pendingStatementRequests.removeWhere((r) => r.id == requestId);
+        notifyListeners();
+        return true;
+      }
+    } catch (e) {
+      debugPrint('[rejectStatementRequest Error]: $e');
+    }
+    return false;
   }
 }

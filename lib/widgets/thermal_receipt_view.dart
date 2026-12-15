@@ -93,7 +93,7 @@ class _ThermalReceiptViewState extends State<ThermalReceiptView> {
                           borderRadius: BorderRadius.circular(8),
                         ),
                         child: Text(
-                          'DUPLICATE COPY\nREPRINTED UNDER OTP',
+                          'DUPLICATE COPY\nAUTHORIZED REPRINT',
                           textAlign: TextAlign.center,
                           style: GoogleFonts.outfit(
                             fontSize: 18,

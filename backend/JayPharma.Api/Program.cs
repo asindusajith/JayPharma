@@ -79,6 +79,44 @@ Task.Run(async () =>
                     ApprovedBy NVARCHAR(50) NULL
                 );
             END;
+            IF NOT EXISTS (SELECT * FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_NAME = 'ReceiptReprintRequests')
+            BEGIN
+                CREATE TABLE ReceiptReprintRequests (
+                    Id INT IDENTITY(1,1) PRIMARY KEY,
+                    ReceiptNo NVARCHAR(60) NOT NULL,
+                    CustomerName NVARCHAR(200) NULL,
+                    ReceiptAmount DECIMAL(18,2) NOT NULL DEFAULT 0,
+                    CopyMode NVARCHAR(30) NOT NULL DEFAULT 'all',
+                    Reason NVARCHAR(300) NULL,
+                    CollectorId NVARCHAR(50) NOT NULL,
+                    CollectorName NVARCHAR(120) NULL,
+                    ManagerId NVARCHAR(50) NULL,
+                    ManagerName NVARCHAR(120) NULL,
+                    Status NVARCHAR(20) NOT NULL DEFAULT 'PENDING',
+                    CreatedAt DATETIME NOT NULL DEFAULT GETDATE(),
+                    ApprovedAt DATETIME NULL,
+                    ApprovedBy NVARCHAR(80) NULL,
+                    ConsumedAt DATETIME NULL
+                );
+            END;
+            IF NOT EXISTS (SELECT * FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_NAME = 'StatementPrintRequests')
+            BEGIN
+                CREATE TABLE StatementPrintRequests (
+                    Id INT IDENTITY(1,1) PRIMARY KEY,
+                    CustomerCode NVARCHAR(60) NOT NULL,
+                    CustomerName NVARCHAR(200) NULL,
+                    Reason NVARCHAR(300) NULL,
+                    CollectorId NVARCHAR(50) NOT NULL,
+                    CollectorName NVARCHAR(120) NULL,
+                    ManagerId NVARCHAR(50) NULL,
+                    ManagerName NVARCHAR(120) NULL,
+                    Status NVARCHAR(20) NOT NULL DEFAULT 'PENDING',
+                    CreatedAt DATETIME NOT NULL DEFAULT GETDATE(),
+                    ApprovedAt DATETIME NULL,
+                    ApprovedBy NVARCHAR(80) NULL,
+                    ConsumedAt DATETIME NULL
+                );
+            END;
             IF NOT EXISTS (SELECT * FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_NAME = 'CloudDriveSettings')
             BEGIN
                 CREATE TABLE CloudDriveSettings (
@@ -1757,6 +1795,20 @@ app.MapPost("/api/dayend/finalize", async (DayEndFinalizeRequest req) =>
 
     await cmd.ExecuteNonQueryAsync();
 
+    // Expire any prior APPROVED or PENDING access requests so re-unlock strictly requires a fresh approval
+    using (var expCmd = conn.CreateCommand())
+    {
+        expCmd.CommandText = @"
+            UPDATE CollectorAccessRequests
+            SET Status = 'EXPIRED'
+            WHERE (LOWER(LTRIM(RTRIM(CollectorId))) = LOWER(LTRIM(RTRIM(@cId)))
+                OR LOWER(LTRIM(RTRIM(CollectorId))) = LOWER(LTRIM(RTRIM(@origId))))
+              AND Status IN ('APPROVED', 'PENDING')";
+        expCmd.Parameters.AddWithValue("@cId", actualCollectorId);
+        expCmd.Parameters.AddWithValue("@origId", req.CollectorId.Trim());
+        await expCmd.ExecuteNonQueryAsync();
+    }
+
     return Results.Ok(new { success = true, collectorId = actualCollectorId, message = "Day-End statement finalized and locked for today." });
 });
 
@@ -1967,31 +2019,15 @@ app.MapPost("/api/dayend/request-access", async (DayAccessRequest req) =>
             }
         }
 
-        // 2. Check if already approved for today
-        using (var chkCmd = conn.CreateCommand())
+        // 2. Expire any prior APPROVED requests so a new unlock request ALWAYS waits for fresh supervisor approval
+        using (var expCmd = conn.CreateCommand())
         {
-            chkCmd.CommandText = @"
-                SELECT TOP 1 Id, Status, ApprovedAt, ApprovedBy
-                FROM CollectorAccessRequests
-                WHERE CollectorId = @cId
-                  AND RequestDate = CAST(GETDATE() AS DATE)
-                ORDER BY Id DESC";
-            chkCmd.Parameters.AddWithValue("@cId", colId);
-            using var chkReader = await chkCmd.ExecuteReaderAsync();
-            if (await chkReader.ReadAsync())
-            {
-                string status = chkReader["Status"].ToString()!;
-                if (status.Equals("APPROVED", StringComparison.OrdinalIgnoreCase))
-                {
-                    return Results.Ok(new {
-                        success = true,
-                        isApproved = true,
-                        status = "APPROVED",
-                        managerName = managerName ?? "Management",
-                        message = "Access has already been approved for today!"
-                    });
-                }
-            }
+            expCmd.CommandText = @"
+                UPDATE CollectorAccessRequests
+                SET Status = 'EXPIRED'
+                WHERE CollectorId = @cId AND Status = 'APPROVED'";
+            expCmd.Parameters.AddWithValue("@cId", colId);
+            await expCmd.ExecuteNonQueryAsync();
         }
 
         // 3. Upsert PENDING request for today
@@ -2040,7 +2076,7 @@ app.MapPost("/api/dayend/request-access", async (DayAccessRequest req) =>
 });
 
 // 7e. Check Access Request Status for Collector
-app.MapGet("/api/dayend/access-requests/status/{collectorId}", async (string collectorId) =>
+app.MapGet("/api/dayend/access-requests/status/{collectorId}", async (string collectorId, int? requestId) =>
 {
     try
     {
@@ -2048,41 +2084,122 @@ app.MapGet("/api/dayend/access-requests/status/{collectorId}", async (string col
         await conn.OpenAsync();
 
         string colId = collectorId.Trim();
-        using var cmd = conn.CreateCommand();
-        cmd.CommandText = @"
-            SELECT TOP 1 r.Id, r.CollectorId, r.CollectorName, r.ManagerId, r.ManagerName, r.Status, r.CreatedAt, r.ApprovedAt, r.ApprovedBy
-            FROM CollectorAccessRequests r
-            WHERE (LOWER(LTRIM(RTRIM(r.CollectorId))) = LOWER(LTRIM(RTRIM(@cId)))
-               OR LOWER(LTRIM(RTRIM(r.CollectorId))) = LOWER('COL-' + LTRIM(RTRIM(@cId))))
-              AND r.RequestDate = CAST(GETDATE() AS DATE)
-            ORDER BY r.Id DESC";
-        cmd.Parameters.AddWithValue("@cId", colId);
-        using var reader = await cmd.ExecuteReaderAsync();
-        if (await reader.ReadAsync())
+        int? foundReqId = null;
+        string status = "NONE";
+        string managerName = "Management";
+        DateTime? approvedAt = null;
+        string? approvedBy = null;
+        DateTime? createdAt = null;
+        string resolvedCollectorId = colId;
+
+        using (var cmd = conn.CreateCommand())
         {
-            string status = reader["Status"]?.ToString() ?? "PENDING";
-            bool isApproved = status.Equals("APPROVED", StringComparison.OrdinalIgnoreCase);
-            return Results.Ok(new {
-                hasRequest = true,
-                requestId = Convert.ToInt32(reader["Id"]),
-                status,
-                isApproved,
-                managerName = reader["ManagerName"] != DBNull.Value ? reader["ManagerName"].ToString() : "Management",
-                approvedAt = reader["ApprovedAt"] != DBNull.Value ? Convert.ToDateTime(reader["ApprovedAt"]).ToString("o") : null,
-                approvedBy = reader["ApprovedBy"] != DBNull.Value ? reader["ApprovedBy"].ToString() : null,
-                createdAt = Convert.ToDateTime(reader["CreatedAt"]).ToString("o")
+            if (requestId.HasValue)
+            {
+                cmd.CommandText = @"
+                    SELECT TOP 1 r.Id, r.CollectorId, r.ManagerName, r.Status, r.CreatedAt, r.ApprovedAt, r.ApprovedBy
+                    FROM CollectorAccessRequests r
+                    WHERE r.Id = @reqId";
+                cmd.Parameters.AddWithValue("@reqId", requestId.Value);
+            }
+            else
+            {
+                cmd.CommandText = @"
+                    SELECT TOP 1 r.Id, r.CollectorId, r.ManagerName, r.Status, r.CreatedAt, r.ApprovedAt, r.ApprovedBy
+                    FROM CollectorAccessRequests r
+                    WHERE (LOWER(LTRIM(RTRIM(r.CollectorId))) = LOWER(LTRIM(RTRIM(@cId)))
+                       OR LOWER(LTRIM(RTRIM(r.CollectorId))) = LOWER('COL-' + LTRIM(RTRIM(@cId))))
+                      AND r.RequestDate = CAST(GETDATE() AS DATE)
+                      AND r.Status IN ('PENDING', 'APPROVED', 'REJECTED')
+                    ORDER BY r.Id DESC";
+                cmd.Parameters.AddWithValue("@cId", colId);
+            }
+
+            using var reader = await cmd.ExecuteReaderAsync();
+            if (await reader.ReadAsync())
+            {
+                foundReqId = Convert.ToInt32(reader["Id"]);
+                resolvedCollectorId = reader["CollectorId"]?.ToString() ?? colId;
+                status = reader["Status"]?.ToString() ?? "PENDING";
+                managerName = reader["ManagerName"] != DBNull.Value ? reader["ManagerName"].ToString()! : "Management";
+                approvedAt = reader["ApprovedAt"] != DBNull.Value ? Convert.ToDateTime(reader["ApprovedAt"]) : null;
+                approvedBy = reader["ApprovedBy"] != DBNull.Value ? reader["ApprovedBy"].ToString() : null;
+                createdAt = Convert.ToDateTime(reader["CreatedAt"]);
+            }
+        }
+
+        if (!foundReqId.HasValue)
+        {
+            return Results.Ok(new
+            {
+                hasRequest = false,
+                status = "NONE",
+                isApproved = false
             });
         }
 
-        return Results.Ok(new {
-            hasRequest = false,
-            status = "NONE",
-            isApproved = false
+        bool isApproved = status.Equals("APPROVED", StringComparison.OrdinalIgnoreCase);
+
+        // Guard: if Day-End was finalized AFTER this approval, treat it as EXPIRED
+        if (isApproved && approvedAt.HasValue)
+        {
+            using var finCmd = conn.CreateCommand();
+            finCmd.CommandText = @"
+                SELECT TOP 1 FinalizedAt
+                FROM DayEndSummaries
+                WHERE (LOWER(LTRIM(RTRIM(CollectorId))) = LOWER(LTRIM(RTRIM(@cId)))
+                    OR LOWER(LTRIM(RTRIM(CollectorId))) = LOWER(LTRIM(RTRIM(@origId))))
+                  AND SummaryDate = CAST(GETDATE() AS DATE)
+                  AND IsFinalized = 1
+                ORDER BY Id DESC";
+            finCmd.Parameters.AddWithValue("@cId", resolvedCollectorId);
+            finCmd.Parameters.AddWithValue("@origId", colId);
+            var finVal = await finCmd.ExecuteScalarAsync();
+            if (finVal != null && finVal != DBNull.Value && Convert.ToDateTime(finVal) > approvedAt.Value)
+            {
+                isApproved = false;
+                status = "EXPIRED";
+            }
+        }
+
+        return Results.Ok(new
+        {
+            hasRequest = true,
+            requestId = foundReqId.Value,
+            status,
+            isApproved,
+            managerName,
+            approvedAt = approvedAt?.ToString("o"),
+            approvedBy,
+            createdAt = createdAt?.ToString("o")
         });
     }
     catch (Exception ex)
     {
         Console.WriteLine($"[GET /api/dayend/access-requests/status Error]: {ex.Message}");
+        return Results.Problem(ex.Message);
+    }
+});
+
+// 7e-2. Consume One-Time Day-Start Access Approval
+app.MapPost("/api/dayend/access-requests/{id:int}/consume", async (int id) =>
+{
+    try
+    {
+        using var conn = new SqlConnection(connectionString);
+        await conn.OpenAsync();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = @"
+            UPDATE CollectorAccessRequests
+            SET Status = 'CONSUMED'
+            WHERE Id = @id AND Status = 'APPROVED'";
+        cmd.Parameters.AddWithValue("@id", id);
+        await cmd.ExecuteNonQueryAsync();
+        return Results.Ok(new { success = true });
+    }
+    catch (Exception ex)
+    {
+        Console.WriteLine($"[POST /api/dayend/access-requests/{id}/consume Error]: {ex.Message}");
         return Results.Problem(ex.Message);
     }
 });
@@ -2253,6 +2370,618 @@ app.MapPost("/api/dayend/access-requests/{id:int}/reject", async (int id, Approv
     catch (Exception ex)
     {
         Console.WriteLine($"[POST /api/dayend/access-requests/{id}/reject Error]: {ex.Message}");
+        return Results.Problem(ex.Message);
+    }
+});
+
+// 7i. Request Receipt Reprint Approval from Assigned Supervisor
+app.MapPost("/api/receipts/reprint-requests", async (CreateReprintRequest req) =>
+{
+    if (string.IsNullOrWhiteSpace(req.CollectorId) || string.IsNullOrWhiteSpace(req.ReceiptNo))
+    {
+        return Results.BadRequest(new { success = false, error = "CollectorId and ReceiptNo are required." });
+    }
+
+    try
+    {
+        using var conn = new SqlConnection(connectionString);
+        await conn.OpenAsync();
+
+        string colId = req.CollectorId.Trim();
+        string colName = colId;
+        string? managerId = null;
+        string? managerName = null;
+
+        using (var colCmd = conn.CreateCommand())
+        {
+            colCmd.CommandText = @"
+                SELECT c.CollectorId, c.FullName, c.Username, c.ManagerId, m.FullName AS ManagerName
+                FROM Collectors c
+                LEFT JOIN Collectors m ON c.ManagerId = m.CollectorId
+                WHERE LOWER(LTRIM(RTRIM(c.CollectorId))) = LOWER(LTRIM(RTRIM(@cId)))
+                   OR LOWER(LTRIM(RTRIM(c.Username))) = LOWER(LTRIM(RTRIM(@cId)))
+                   OR LOWER(LTRIM(RTRIM(c.CollectorId))) = LOWER('COL-' + LTRIM(RTRIM(@cId)))";
+            colCmd.Parameters.AddWithValue("@cId", colId);
+            using var reader = await colCmd.ExecuteReaderAsync();
+            if (await reader.ReadAsync())
+            {
+                colId = reader["CollectorId"].ToString()!;
+                colName = reader["FullName"]?.ToString() ?? reader["Username"].ToString()!;
+                managerId = reader["ManagerId"] != DBNull.Value ? reader["ManagerId"].ToString() : null;
+                managerName = reader["ManagerName"] != DBNull.Value ? reader["ManagerName"].ToString() : null;
+            }
+        }
+
+        // Check if an unconsumed APPROVED request already exists for this collector & receipt
+        using (var chkCmd = conn.CreateCommand())
+        {
+            chkCmd.CommandText = @"
+                SELECT TOP 1 Id, ApprovedBy
+                FROM ReceiptReprintRequests
+                WHERE CollectorId = @cId
+                  AND ReceiptNo = @rNo
+                  AND Status = 'APPROVED'
+                ORDER BY Id DESC";
+            chkCmd.Parameters.AddWithValue("@cId", colId);
+            chkCmd.Parameters.AddWithValue("@rNo", req.ReceiptNo.Trim());
+            using var chkReader = await chkCmd.ExecuteReaderAsync();
+            if (await chkReader.ReadAsync())
+            {
+                return Results.Ok(new
+                {
+                    success = true,
+                    requestId = Convert.ToInt32(chkReader["Id"]),
+                    status = "APPROVED",
+                    isApproved = true,
+                    managerId,
+                    managerName = managerName ?? "Supervisor / Management",
+                    approvedBy = chkReader["ApprovedBy"] != DBNull.Value ? chkReader["ApprovedBy"].ToString() : (managerName ?? "Supervisor")
+                });
+            }
+        }
+
+        int requestId = 0;
+        using (var upCmd = conn.CreateCommand())
+        {
+            upCmd.CommandText = @"
+                IF EXISTS (SELECT 1 FROM ReceiptReprintRequests WHERE CollectorId = @cId AND ReceiptNo = @rNo AND Status = 'PENDING')
+                BEGIN
+                    UPDATE ReceiptReprintRequests
+                    SET CreatedAt = GETDATE(),
+                        Reason = @reason,
+                        CopyMode = @copyMode,
+                        CustomerName = @custName,
+                        ReceiptAmount = @amt,
+                        ManagerId = @mId,
+                        ManagerName = @mName
+                    WHERE CollectorId = @cId AND ReceiptNo = @rNo AND Status = 'PENDING';
+                    SELECT TOP 1 Id FROM ReceiptReprintRequests WHERE CollectorId = @cId AND ReceiptNo = @rNo AND Status = 'PENDING';
+                END
+                ELSE
+                BEGIN
+                    INSERT INTO ReceiptReprintRequests (ReceiptNo, CustomerName, ReceiptAmount, CopyMode, Reason, CollectorId, CollectorName, ManagerId, ManagerName, Status, CreatedAt)
+                    VALUES (@rNo, @custName, @amt, @copyMode, @reason, @cId, @cName, @mId, @mName, 'PENDING', GETDATE());
+                    SELECT SCOPE_IDENTITY();
+                END";
+            upCmd.Parameters.AddWithValue("@rNo", req.ReceiptNo.Trim());
+            upCmd.Parameters.AddWithValue("@custName", (object?)req.CustomerName?.Trim() ?? DBNull.Value);
+            upCmd.Parameters.AddWithValue("@amt", req.ReceiptAmount ?? 0m);
+            upCmd.Parameters.AddWithValue("@copyMode", string.IsNullOrWhiteSpace(req.CopyMode) ? "all" : req.CopyMode.Trim());
+            upCmd.Parameters.AddWithValue("@reason", (object?)req.Reason?.Trim() ?? DBNull.Value);
+            upCmd.Parameters.AddWithValue("@cId", colId);
+            upCmd.Parameters.AddWithValue("@cName", colName);
+            upCmd.Parameters.AddWithValue("@mId", (object?)managerId ?? DBNull.Value);
+            upCmd.Parameters.AddWithValue("@mName", (object?)managerName ?? DBNull.Value);
+
+            var res = await upCmd.ExecuteScalarAsync();
+            if (res != null && int.TryParse(res.ToString(), out int id)) requestId = id;
+        }
+
+        return Results.Ok(new
+        {
+            success = true,
+            requestId,
+            status = "PENDING",
+            isApproved = false,
+            managerId,
+            managerName = managerName ?? "Supervisor / Management",
+            message = $"Reprint request sent to {(managerName ?? "Supervisor / Management")}."
+        });
+    }
+    catch (Exception ex)
+    {
+        Console.WriteLine($"[POST /api/receipts/reprint-requests Error]: {ex.Message}");
+        return Results.Problem(ex.Message);
+    }
+});
+
+// 7j. Check Reprint Request Status
+app.MapGet("/api/receipts/reprint-requests/status/{requestId:int}", async (int requestId) =>
+{
+    try
+    {
+        using var conn = new SqlConnection(connectionString);
+        await conn.OpenAsync();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = @"
+            SELECT Id, ReceiptNo, Status, ManagerName, ApprovedBy, ApprovedAt, CreatedAt
+            FROM ReceiptReprintRequests
+            WHERE Id = @id";
+        cmd.Parameters.AddWithValue("@id", requestId);
+        using var reader = await cmd.ExecuteReaderAsync();
+        if (await reader.ReadAsync())
+        {
+            string status = reader["Status"]?.ToString() ?? "PENDING";
+            return Results.Ok(new
+            {
+                hasRequest = true,
+                requestId = Convert.ToInt32(reader["Id"]),
+                receiptNo = reader["ReceiptNo"].ToString(),
+                status,
+                isApproved = status.Equals("APPROVED", StringComparison.OrdinalIgnoreCase),
+                isRejected = status.Equals("REJECTED", StringComparison.OrdinalIgnoreCase),
+                managerName = reader["ManagerName"] != DBNull.Value ? reader["ManagerName"].ToString() : "Supervisor / Management",
+                approvedBy = reader["ApprovedBy"] != DBNull.Value ? reader["ApprovedBy"].ToString() : null,
+                approvedAt = reader["ApprovedAt"] != DBNull.Value ? Convert.ToDateTime(reader["ApprovedAt"]).ToString("o") : null,
+                createdAt = Convert.ToDateTime(reader["CreatedAt"]).ToString("o")
+            });
+        }
+        return Results.NotFound(new { hasRequest = false, status = "NOT_FOUND" });
+    }
+    catch (Exception ex)
+    {
+        Console.WriteLine($"[GET /api/receipts/reprint-requests/status Error]: {ex.Message}");
+        return Results.Problem(ex.Message);
+    }
+});
+
+// 7k. List Reprint Requests for Assigned Supervisor / Admin
+app.MapGet("/api/receipts/reprint-requests", async (string? managerId, bool? onlyPending) =>
+{
+    try
+    {
+        using var conn = new SqlConnection(connectionString);
+        await conn.OpenAsync();
+
+        using var cmd = conn.CreateCommand();
+        string sql = @"
+            SELECT r.Id, r.ReceiptNo, r.CustomerName, r.ReceiptAmount, r.CopyMode, r.Reason,
+                   r.CollectorId, r.CollectorName, r.ManagerId, r.ManagerName,
+                   r.Status, r.CreatedAt, r.ApprovedAt, r.ApprovedBy
+            FROM ReceiptReprintRequests r
+            WHERE 1 = 1";
+
+        if (!string.IsNullOrWhiteSpace(managerId))
+        {
+            sql += " AND (LOWER(LTRIM(RTRIM(r.ManagerId))) = LOWER(LTRIM(RTRIM(@mId))) OR r.ManagerId IS NULL)";
+            cmd.Parameters.AddWithValue("@mId", managerId.Trim());
+        }
+
+        if (onlyPending != false)
+        {
+            sql += " AND r.Status = 'PENDING'";
+        }
+
+        sql += " ORDER BY r.CreatedAt DESC";
+        cmd.CommandText = sql;
+
+        using var reader = await cmd.ExecuteReaderAsync();
+        var list = new List<object>();
+        while (await reader.ReadAsync())
+        {
+            list.Add(new
+            {
+                id = Convert.ToInt32(reader["Id"]),
+                receiptNo = reader["ReceiptNo"].ToString(),
+                customerName = reader["CustomerName"] != DBNull.Value ? reader["CustomerName"].ToString() : "",
+                receiptAmount = Convert.ToDecimal(reader["ReceiptAmount"]),
+                copyMode = reader["CopyMode"]?.ToString() ?? "all",
+                reason = reader["Reason"] != DBNull.Value ? reader["Reason"].ToString() : "",
+                collectorId = reader["CollectorId"].ToString(),
+                collectorName = reader["CollectorName"]?.ToString() ?? reader["CollectorId"].ToString(),
+                managerId = reader["ManagerId"] != DBNull.Value ? reader["ManagerId"].ToString() : null,
+                managerName = reader["ManagerName"] != DBNull.Value ? reader["ManagerName"].ToString() : null,
+                status = reader["Status"].ToString(),
+                createdAt = Convert.ToDateTime(reader["CreatedAt"]).ToString("o"),
+                approvedAt = reader["ApprovedAt"] != DBNull.Value ? Convert.ToDateTime(reader["ApprovedAt"]).ToString("o") : null,
+                approvedBy = reader["ApprovedBy"] != DBNull.Value ? reader["ApprovedBy"].ToString() : null
+            });
+        }
+
+        return Results.Ok(list);
+    }
+    catch (Exception ex)
+    {
+        Console.WriteLine($"[GET /api/receipts/reprint-requests Error]: {ex.Message}");
+        return Results.Problem(ex.Message);
+    }
+});
+
+// 7l. Approve Reprint Request
+app.MapPost("/api/receipts/reprint-requests/{id:int}/approve", async (int id, ApproveAccessRequest req) =>
+{
+    try
+    {
+        using var conn = new SqlConnection(connectionString);
+        await conn.OpenAsync();
+        string approverId = req.ApproverId?.Trim() ?? "Supervisor";
+
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = @"
+            UPDATE ReceiptReprintRequests
+            SET Status = 'APPROVED',
+                ApprovedAt = GETDATE(),
+                ApprovedBy = @appBy
+            WHERE Id = @id AND Status = 'PENDING'";
+        cmd.Parameters.AddWithValue("@id", id);
+        cmd.Parameters.AddWithValue("@appBy", approverId);
+        int affected = await cmd.ExecuteNonQueryAsync();
+        if (affected == 0)
+        {
+            return Results.NotFound(new { success = false, message = "Pending reprint request not found." });
+        }
+
+        return Results.Ok(new { success = true, message = "Reprint request approved." });
+    }
+    catch (Exception ex)
+    {
+        Console.WriteLine($"[POST /api/receipts/reprint-requests/{id}/approve Error]: {ex.Message}");
+        return Results.Problem(ex.Message);
+    }
+});
+
+// 7m. Reject Reprint Request
+app.MapPost("/api/receipts/reprint-requests/{id:int}/reject", async (int id, ApproveAccessRequest req) =>
+{
+    try
+    {
+        using var conn = new SqlConnection(connectionString);
+        await conn.OpenAsync();
+        string approverId = req.ApproverId?.Trim() ?? "Supervisor";
+
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = @"
+            UPDATE ReceiptReprintRequests
+            SET Status = 'REJECTED',
+                ApprovedAt = GETDATE(),
+                ApprovedBy = @appBy
+            WHERE Id = @id AND Status = 'PENDING'";
+        cmd.Parameters.AddWithValue("@id", id);
+        cmd.Parameters.AddWithValue("@appBy", approverId);
+        await cmd.ExecuteNonQueryAsync();
+
+        return Results.Ok(new { success = true, message = "Reprint request rejected." });
+    }
+    catch (Exception ex)
+    {
+        Console.WriteLine($"[POST /api/receipts/reprint-requests/{id}/reject Error]: {ex.Message}");
+        return Results.Problem(ex.Message);
+    }
+});
+
+// 7n. Consume One-Time Reprint Approval
+app.MapPost("/api/receipts/reprint-requests/{id:int}/consume", async (int id) =>
+{
+    try
+    {
+        using var conn = new SqlConnection(connectionString);
+        await conn.OpenAsync();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = @"
+            UPDATE ReceiptReprintRequests
+            SET Status = 'CONSUMED',
+                ConsumedAt = GETDATE()
+            WHERE Id = @id AND Status = 'APPROVED'";
+        cmd.Parameters.AddWithValue("@id", id);
+        await cmd.ExecuteNonQueryAsync();
+        return Results.Ok(new { success = true });
+    }
+    catch (Exception ex)
+    {
+        Console.WriteLine($"[POST /api/receipts/reprint-requests/{id}/consume Error]: {ex.Message}");
+        return Results.Problem(ex.Message);
+    }
+});
+
+// 7o. Request Customer Statement Print Approval from Assigned Supervisor
+app.MapPost("/api/customers/statement-requests", async (CreateStatementPrintRequest req) =>
+{
+    if (string.IsNullOrWhiteSpace(req.CollectorId) || string.IsNullOrWhiteSpace(req.CustomerCode))
+    {
+        return Results.BadRequest(new { success = false, error = "CollectorId and CustomerCode are required." });
+    }
+
+    try
+    {
+        using var conn = new SqlConnection(connectionString);
+        await conn.OpenAsync();
+
+        string colId = req.CollectorId.Trim();
+        string colName = colId;
+        string? managerId = null;
+        string? managerName = null;
+
+        using (var colCmd = conn.CreateCommand())
+        {
+            colCmd.CommandText = @"
+                SELECT c.CollectorId, c.FullName, c.Username, c.ManagerId, m.FullName AS ManagerName
+                FROM Collectors c
+                LEFT JOIN Collectors m ON c.ManagerId = m.CollectorId
+                WHERE LOWER(LTRIM(RTRIM(c.CollectorId))) = LOWER(LTRIM(RTRIM(@cId)))
+                   OR LOWER(LTRIM(RTRIM(c.Username))) = LOWER(LTRIM(RTRIM(@cId)))
+                   OR LOWER(LTRIM(RTRIM(c.CollectorId))) = LOWER('COL-' + LTRIM(RTRIM(@cId)))";
+            colCmd.Parameters.AddWithValue("@cId", colId);
+            using var reader = await colCmd.ExecuteReaderAsync();
+            if (await reader.ReadAsync())
+            {
+                colId = reader["CollectorId"].ToString()!;
+                colName = reader["FullName"]?.ToString() ?? reader["Username"].ToString()!;
+                managerId = reader["ManagerId"] != DBNull.Value ? reader["ManagerId"].ToString() : null;
+                managerName = reader["ManagerName"] != DBNull.Value ? reader["ManagerName"].ToString() : null;
+            }
+        }
+
+        // Check if an unconsumed APPROVED request exists for this collector & customer
+        using (var chkCmd = conn.CreateCommand())
+        {
+            chkCmd.CommandText = @"
+                SELECT TOP 1 Id, ApprovedBy
+                FROM StatementPrintRequests
+                WHERE CollectorId = @cId
+                  AND CustomerCode = @custCode
+                  AND Status = 'APPROVED'
+                ORDER BY Id DESC";
+            chkCmd.Parameters.AddWithValue("@cId", colId);
+            chkCmd.Parameters.AddWithValue("@custCode", req.CustomerCode.Trim());
+            using var chkReader = await chkCmd.ExecuteReaderAsync();
+            if (await chkReader.ReadAsync())
+            {
+                return Results.Ok(new
+                {
+                    success = true,
+                    requestId = Convert.ToInt32(chkReader["Id"]),
+                    status = "APPROVED",
+                    isApproved = true,
+                    managerId,
+                    managerName = managerName ?? "Supervisor / Management",
+                    approvedBy = chkReader["ApprovedBy"] != DBNull.Value ? chkReader["ApprovedBy"].ToString() : (managerName ?? "Supervisor")
+                });
+            }
+        }
+
+        int requestId = 0;
+        using (var upCmd = conn.CreateCommand())
+        {
+            upCmd.CommandText = @"
+                IF EXISTS (SELECT 1 FROM StatementPrintRequests WHERE CollectorId = @cId AND CustomerCode = @custCode AND Status = 'PENDING')
+                BEGIN
+                    UPDATE StatementPrintRequests
+                    SET CreatedAt = GETDATE(),
+                        Reason = @reason,
+                        CustomerName = @custName,
+                        ManagerId = @mId,
+                        ManagerName = @mName
+                    WHERE CollectorId = @cId AND CustomerCode = @custCode AND Status = 'PENDING';
+                    SELECT TOP 1 Id FROM StatementPrintRequests WHERE CollectorId = @cId AND CustomerCode = @custCode AND Status = 'PENDING';
+                END
+                ELSE
+                BEGIN
+                    INSERT INTO StatementPrintRequests (CustomerCode, CustomerName, Reason, CollectorId, CollectorName, ManagerId, ManagerName, Status, CreatedAt)
+                    VALUES (@custCode, @custName, @reason, @cId, @cName, @mId, @mName, 'PENDING', GETDATE());
+                    SELECT SCOPE_IDENTITY();
+                END";
+            upCmd.Parameters.AddWithValue("@custCode", req.CustomerCode.Trim());
+            upCmd.Parameters.AddWithValue("@custName", (object?)req.CustomerName?.Trim() ?? DBNull.Value);
+            upCmd.Parameters.AddWithValue("@reason", (object?)req.Reason?.Trim() ?? DBNull.Value);
+            upCmd.Parameters.AddWithValue("@cId", colId);
+            upCmd.Parameters.AddWithValue("@cName", colName);
+            upCmd.Parameters.AddWithValue("@mId", (object?)managerId ?? DBNull.Value);
+            upCmd.Parameters.AddWithValue("@mName", (object?)managerName ?? DBNull.Value);
+
+            var res = await upCmd.ExecuteScalarAsync();
+            if (res != null && int.TryParse(res.ToString(), out int id)) requestId = id;
+        }
+
+        return Results.Ok(new
+        {
+            success = true,
+            requestId,
+            status = "PENDING",
+            isApproved = false,
+            managerId,
+            managerName = managerName ?? "Supervisor / Management",
+            message = $"Statement print request sent to {(managerName ?? "Supervisor / Management")}."
+        });
+    }
+    catch (Exception ex)
+    {
+        Console.WriteLine($"[POST /api/customers/statement-requests Error]: {ex.Message}");
+        return Results.Problem(ex.Message);
+    }
+});
+
+// 7p. Check Statement Print Request Status
+app.MapGet("/api/customers/statement-requests/status/{requestId:int}", async (int requestId) =>
+{
+    try
+    {
+        using var conn = new SqlConnection(connectionString);
+        await conn.OpenAsync();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = @"
+            SELECT Id, CustomerCode, Status, ManagerName, ApprovedBy, ApprovedAt, CreatedAt
+            FROM StatementPrintRequests
+            WHERE Id = @id";
+        cmd.Parameters.AddWithValue("@id", requestId);
+        using var reader = await cmd.ExecuteReaderAsync();
+        if (await reader.ReadAsync())
+        {
+            string status = reader["Status"]?.ToString() ?? "PENDING";
+            return Results.Ok(new
+            {
+                hasRequest = true,
+                requestId = Convert.ToInt32(reader["Id"]),
+                customerCode = reader["CustomerCode"].ToString(),
+                status,
+                isApproved = status.Equals("APPROVED", StringComparison.OrdinalIgnoreCase),
+                isRejected = status.Equals("REJECTED", StringComparison.OrdinalIgnoreCase),
+                managerName = reader["ManagerName"] != DBNull.Value ? reader["ManagerName"].ToString() : "Supervisor / Management",
+                approvedBy = reader["ApprovedBy"] != DBNull.Value ? reader["ApprovedBy"].ToString() : null,
+                approvedAt = reader["ApprovedAt"] != DBNull.Value ? Convert.ToDateTime(reader["ApprovedAt"]).ToString("o") : null,
+                createdAt = Convert.ToDateTime(reader["CreatedAt"]).ToString("o")
+            });
+        }
+        return Results.NotFound(new { hasRequest = false, status = "NOT_FOUND" });
+    }
+    catch (Exception ex)
+    {
+        Console.WriteLine($"[GET /api/customers/statement-requests/status Error]: {ex.Message}");
+        return Results.Problem(ex.Message);
+    }
+});
+
+// 7q. List Statement Print Requests for Assigned Supervisor / Admin
+app.MapGet("/api/customers/statement-requests", async (string? managerId, bool? onlyPending) =>
+{
+    try
+    {
+        using var conn = new SqlConnection(connectionString);
+        await conn.OpenAsync();
+
+        using var cmd = conn.CreateCommand();
+        string sql = @"
+            SELECT r.Id, r.CustomerCode, r.CustomerName, r.Reason,
+                   r.CollectorId, r.CollectorName, r.ManagerId, r.ManagerName,
+                   r.Status, r.CreatedAt, r.ApprovedAt, r.ApprovedBy
+            FROM StatementPrintRequests r
+            WHERE 1 = 1";
+
+        if (!string.IsNullOrWhiteSpace(managerId))
+        {
+            sql += " AND (LOWER(LTRIM(RTRIM(r.ManagerId))) = LOWER(LTRIM(RTRIM(@mId))) OR r.ManagerId IS NULL)";
+            cmd.Parameters.AddWithValue("@mId", managerId.Trim());
+        }
+
+        if (onlyPending != false)
+        {
+            sql += " AND r.Status = 'PENDING'";
+        }
+
+        sql += " ORDER BY r.CreatedAt DESC";
+        cmd.CommandText = sql;
+
+        using var reader = await cmd.ExecuteReaderAsync();
+        var list = new List<object>();
+        while (await reader.ReadAsync())
+        {
+            list.Add(new
+            {
+                id = Convert.ToInt32(reader["Id"]),
+                customerCode = reader["CustomerCode"].ToString(),
+                customerName = reader["CustomerName"] != DBNull.Value ? reader["CustomerName"].ToString() : "",
+                reason = reader["Reason"] != DBNull.Value ? reader["Reason"].ToString() : "",
+                collectorId = reader["CollectorId"].ToString(),
+                collectorName = reader["CollectorName"]?.ToString() ?? reader["CollectorId"].ToString(),
+                managerId = reader["ManagerId"] != DBNull.Value ? reader["ManagerId"].ToString() : null,
+                managerName = reader["ManagerName"] != DBNull.Value ? reader["ManagerName"].ToString() : null,
+                status = reader["Status"].ToString(),
+                createdAt = Convert.ToDateTime(reader["CreatedAt"]).ToString("o"),
+                approvedAt = reader["ApprovedAt"] != DBNull.Value ? Convert.ToDateTime(reader["ApprovedAt"]).ToString("o") : null,
+                approvedBy = reader["ApprovedBy"] != DBNull.Value ? reader["ApprovedBy"].ToString() : null
+            });
+        }
+
+        return Results.Ok(list);
+    }
+    catch (Exception ex)
+    {
+        Console.WriteLine($"[GET /api/customers/statement-requests Error]: {ex.Message}");
+        return Results.Problem(ex.Message);
+    }
+});
+
+// 7r. Approve Statement Print Request
+app.MapPost("/api/customers/statement-requests/{id:int}/approve", async (int id, ApproveAccessRequest req) =>
+{
+    try
+    {
+        using var conn = new SqlConnection(connectionString);
+        await conn.OpenAsync();
+        string approverId = req.ApproverId?.Trim() ?? "Supervisor";
+
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = @"
+            UPDATE StatementPrintRequests
+            SET Status = 'APPROVED',
+                ApprovedAt = GETDATE(),
+                ApprovedBy = @appBy
+            WHERE Id = @id AND Status = 'PENDING'";
+        cmd.Parameters.AddWithValue("@id", id);
+        cmd.Parameters.AddWithValue("@appBy", approverId);
+        int affected = await cmd.ExecuteNonQueryAsync();
+        if (affected == 0)
+        {
+            return Results.NotFound(new { success = false, message = "Pending statement request not found." });
+        }
+
+        return Results.Ok(new { success = true, message = "Statement print request approved." });
+    }
+    catch (Exception ex)
+    {
+        Console.WriteLine($"[POST /api/customers/statement-requests/{id}/approve Error]: {ex.Message}");
+        return Results.Problem(ex.Message);
+    }
+});
+
+// 7s. Reject Statement Print Request
+app.MapPost("/api/customers/statement-requests/{id:int}/reject", async (int id, ApproveAccessRequest req) =>
+{
+    try
+    {
+        using var conn = new SqlConnection(connectionString);
+        await conn.OpenAsync();
+        string approverId = req.ApproverId?.Trim() ?? "Supervisor";
+
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = @"
+            UPDATE StatementPrintRequests
+            SET Status = 'REJECTED',
+                ApprovedAt = GETDATE(),
+                ApprovedBy = @appBy
+            WHERE Id = @id AND Status = 'PENDING'";
+        cmd.Parameters.AddWithValue("@id", id);
+        cmd.Parameters.AddWithValue("@appBy", approverId);
+        await cmd.ExecuteNonQueryAsync();
+
+        return Results.Ok(new { success = true, message = "Statement print request rejected." });
+    }
+    catch (Exception ex)
+    {
+        Console.WriteLine($"[POST /api/customers/statement-requests/{id}/reject Error]: {ex.Message}");
+        return Results.Problem(ex.Message);
+    }
+});
+
+// 7t. Consume One-Time Statement Print Approval
+app.MapPost("/api/customers/statement-requests/{id:int}/consume", async (int id) =>
+{
+    try
+    {
+        using var conn = new SqlConnection(connectionString);
+        await conn.OpenAsync();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = @"
+            UPDATE StatementPrintRequests
+            SET Status = 'CONSUMED',
+                ConsumedAt = GETDATE()
+            WHERE Id = @id AND Status = 'APPROVED'";
+        cmd.Parameters.AddWithValue("@id", id);
+        await cmd.ExecuteNonQueryAsync();
+        return Results.Ok(new { success = true });
+    }
+    catch (Exception ex)
+    {
+        Console.WriteLine($"[POST /api/customers/statement-requests/{id}/consume Error]: {ex.Message}");
         return Results.Problem(ex.Message);
     }
 });
@@ -4269,6 +4998,22 @@ record DayAccessRequest(
 
 record ApproveAccessRequest(
     string? ApproverId = null
+);
+
+record CreateReprintRequest(
+    string CollectorId,
+    string ReceiptNo,
+    string? CustomerName = null,
+    decimal? ReceiptAmount = null,
+    string? CopyMode = "all",
+    string? Reason = null
+);
+
+record CreateStatementPrintRequest(
+    string CollectorId,
+    string CustomerCode,
+    string? CustomerName = null,
+    string? Reason = null
 );
 
 record SaveCloudSettingsRequest(
