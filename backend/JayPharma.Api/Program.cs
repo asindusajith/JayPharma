@@ -1228,10 +1228,273 @@ app.MapGet("/api/receipts", async (IMemoryCache cache) =>
     return Results.Ok(list);
 });
 
+// Shared helpers for single and atomic multi-cheque batch receipt creation
+static async Task InsertReceiptInTransactionAsync(SqlConnection conn, SqlTransaction tx, CreateReceiptDto dto)
+{
+    // Ensure Collector & Customer exist in JayPharmaApp (to satisfy FK constraints)
+    using (var ensureCmd = conn.CreateCommand())
+    {
+        ensureCmd.Transaction = tx;
+        ensureCmd.CommandText = @"
+            IF NOT EXISTS (SELECT 1 FROM Collectors WHERE CollectorId = @colId)
+            BEGIN
+                INSERT INTO Collectors (CollectorId, Username, PasswordHash, FullName, Branch, IsActive, CreatedAt)
+                VALUES (@colId, @colId, 'HASH_AUTOGEN', @colName, 'Jay Pharma', 1, GETDATE());
+            END
+
+            IF NOT EXISTS (SELECT 1 FROM Customers WHERE CustomerCode = @cCode)
+            BEGIN
+                INSERT INTO Customers (CustomerCode, CustomerName, Address, Phone, Email, Town, CreditLimit, IsActive, CreatedAt)
+                VALUES (@cCode, @cName, @cAddr, '', '', 'Jay Pharma', 3000000.0, 1, GETDATE());
+            END";
+        ensureCmd.Parameters.AddWithValue("@colId", (object?)dto.CollectorId ?? "COL-042");
+        ensureCmd.Parameters.AddWithValue("@colName", (object?)dto.CollectorName ?? "Collector");
+        ensureCmd.Parameters.AddWithValue("@cCode", (object?)dto.CustomerCode ?? "");
+        ensureCmd.Parameters.AddWithValue("@cName", (object?)dto.CustomerName ?? "");
+        ensureCmd.Parameters.AddWithValue("@cAddr", (object?)dto.CustomerAddress ?? "");
+        await ensureCmd.ExecuteNonQueryAsync();
+    }
+
+    // Insert Receipt Header in JayPharmaApp
+    using (var insertCmd = conn.CreateCommand())
+    {
+        insertCmd.Transaction = tx;
+        insertCmd.CommandText = @"
+            INSERT INTO Receipts 
+            (ManualReceiptNo, CustomerCode, CustomerName, CustomerAddress, CustomerPhone, PaymentMethod, 
+             Bank, Branch, ChequeNumber, ChequeDate, TotalAmount, Comments, IsAdvancePayment, 
+             CollectorId, CollectorName, Latitude, Longitude, LocationAddress, CreatedAt, SyncStatus)
+            VALUES 
+            (@rNo, @cCode, @cName, @cAddr, @cPhone, @method, 
+             @bank, @branch, @chqNo, @chqDate, @amount, @comments, @isAdv, 
+             @colId, @colName, @lat, @lng, @locAddr, @createdAt, 'REALTIME')";
+
+        insertCmd.Parameters.AddWithValue("@rNo", dto.ManualReceiptNo.Trim());
+        insertCmd.Parameters.AddWithValue("@cCode", (object?)dto.CustomerCode ?? "");
+        insertCmd.Parameters.AddWithValue("@cName", (object?)dto.CustomerName ?? "");
+        insertCmd.Parameters.AddWithValue("@cAddr", (object?)dto.CustomerAddress ?? "");
+        insertCmd.Parameters.AddWithValue("@cPhone", (object?)dto.CustomerPhone ?? DBNull.Value);
+        insertCmd.Parameters.AddWithValue("@method", (object?)dto.PaymentMethod?.ToUpper() ?? "CASH");
+        insertCmd.Parameters.AddWithValue("@bank", (object?)dto.Bank ?? DBNull.Value);
+        insertCmd.Parameters.AddWithValue("@branch", (object?)dto.Branch ?? DBNull.Value);
+        insertCmd.Parameters.AddWithValue("@chqNo", (object?)dto.ChequeNumber ?? DBNull.Value);
+        insertCmd.Parameters.AddWithValue("@chqDate", dto.ChequeDate.HasValue ? (object)dto.ChequeDate.Value.Date : DBNull.Value);
+        insertCmd.Parameters.AddWithValue("@amount", dto.TotalAmount);
+        insertCmd.Parameters.AddWithValue("@comments", (object?)dto.Comments ?? DBNull.Value);
+        insertCmd.Parameters.AddWithValue("@isAdv", dto.AllocatedInvoices == null || dto.AllocatedInvoices.Count == 0);
+        insertCmd.Parameters.AddWithValue("@colId", (object?)dto.CollectorId ?? "COL-DEFAULT");
+        insertCmd.Parameters.AddWithValue("@colName", (object?)dto.CollectorName ?? "Collector");
+        string headerLocation = !string.IsNullOrWhiteSpace(dto.LocationAddress)
+            ? dto.LocationAddress.Trim()
+            : (dto.Latitude != 0 && dto.Longitude != 0
+                ? $"GPS: {dto.Latitude:F6}, {dto.Longitude:F6}"
+                : (!string.IsNullOrWhiteSpace(dto.CustomerAddress) 
+                    ? dto.CustomerAddress.Trim() 
+                    : "Galle Road, Colombo 03, Western Province, Sri Lanka"));
+
+        insertCmd.Parameters.AddWithValue("@lat", dto.Latitude != 0 ? dto.Latitude : 6.927079);
+        insertCmd.Parameters.AddWithValue("@lng", dto.Longitude != 0 ? dto.Longitude : 79.861244);
+        insertCmd.Parameters.AddWithValue("@locAddr", headerLocation);
+        insertCmd.Parameters.AddWithValue("@createdAt", DateTime.Now);
+
+        await insertCmd.ExecuteNonQueryAsync();
+    }
+
+    // Insert Allocated Invoices in JayPharmaApp
+    if (dto.AllocatedInvoices != null)
+    {
+        decimal totalSettledApp = dto.AllocatedInvoices.Sum(x => Convert.ToDecimal(x.AmountSettled));
+        decimal unallocatedAdvanceApp = Convert.ToDecimal(dto.TotalAmount) - totalSettledApp;
+        if (unallocatedAdvanceApp < 0m) unallocatedAdvanceApp = 0m;
+
+        for (int i = 0; i < dto.AllocatedInvoices.Count; i++)
+        {
+            var item = dto.AllocatedInvoices[i];
+            decimal itemEx = 0m;
+            if (item.ExcessAmount.HasValue && item.ExcessAmount.Value > 0)
+                itemEx = Convert.ToDecimal(item.ExcessAmount.Value);
+            else if (item.ExAmount.HasValue && item.ExAmount.Value > 0)
+                itemEx = Convert.ToDecimal(item.ExAmount.Value);
+            else if (unallocatedAdvanceApp > 0.01m && (dto.AllocatedInvoices.Count == 1 || i == dto.AllocatedInvoices.Count - 1))
+                itemEx = unallocatedAdvanceApp;
+
+            using var itemCmd = conn.CreateCommand();
+            itemCmd.Transaction = tx;
+            itemCmd.CommandText = @"
+                IF NOT EXISTS (SELECT 1 FROM Invoices WHERE InvoiceNo = @invNo)
+                BEGIN
+                    INSERT INTO Invoices (InvoiceNo, CustomerCode, InvoiceDate, DeliveryDate, TotalAmount, OutstandingBalance, Status, CreatedAt)
+                    VALUES (@invNo, @cCode, @invDate, @invDate, @invAmt, @invAmt, 'PENDING', GETDATE());
+                END
+
+                INSERT INTO ReceiptInvoices 
+                (ManualReceiptNo, ItemIndex, InvoiceNo, InvoiceDate, InvoiceAmount, AmountSettled, RemainingBalance, ExAmount)
+                VALUES 
+                (@rNo, @idx, @invNo, @invDate, @invAmt, @settled, @remBal, @exAmt);
+
+                UPDATE Invoices 
+                SET OutstandingBalance = CASE 
+                    WHEN OutstandingBalance - @settled < 0 THEN 0 
+                    ELSE OutstandingBalance - @settled 
+                END,
+                Status = CASE 
+                    WHEN OutstandingBalance - @settled <= 0.01 THEN 'SETTLED' 
+                    ELSE 'PARTIAL' 
+                END
+                WHERE InvoiceNo = @invNo;";
+
+            itemCmd.Parameters.AddWithValue("@cCode", (object?)dto.CustomerCode ?? "");
+            itemCmd.Parameters.AddWithValue("@rNo", dto.ManualReceiptNo.Trim());
+            itemCmd.Parameters.AddWithValue("@idx", i + 1);
+            itemCmd.Parameters.AddWithValue("@invNo", item.InvoiceNo);
+            itemCmd.Parameters.AddWithValue("@invDate", item.InvoiceDate);
+            itemCmd.Parameters.AddWithValue("@invAmt", item.InvoiceAmount);
+            itemCmd.Parameters.AddWithValue("@settled", item.AmountSettled);
+            itemCmd.Parameters.AddWithValue("@remBal", item.RemainingBalance);
+            itemCmd.Parameters.AddWithValue("@exAmt", itemEx);
+
+            await itemCmd.ExecuteNonQueryAsync();
+        }
+    }
+
+    // Record Audit Log in JayPharmaApp
+    using (var auditCmd = conn.CreateCommand())
+    {
+        auditCmd.Transaction = tx;
+        auditCmd.CommandText = @"
+            INSERT INTO AuditLogs (Action, ReferenceNo, CollectorId, CollectorName, Details, Timestamp)
+            VALUES ('CREATE_RECEIPT', @ref, @cId, @cName, @details, GETDATE())";
+        auditCmd.Parameters.AddWithValue("@ref", dto.ManualReceiptNo.Trim());
+        auditCmd.Parameters.AddWithValue("@cId", dto.CollectorId);
+        auditCmd.Parameters.AddWithValue("@cName", dto.CollectorName);
+        auditCmd.Parameters.AddWithValue("@details", $"Created receipt for {dto.CustomerName} - Rs. {dto.TotalAmount} ({dto.PaymentMethod})");
+        await auditCmd.ExecuteNonQueryAsync();
+    }
+}
+
+static async Task SyncReceiptToMainErpAsync(SqlConnection erpConn, CreateReceiptDto dto)
+{
+    int numericCustCode = 0;
+    int.TryParse(dto.CustomerCode, out numericCustCode);
+
+    // Ensure GPS location / address is never empty for any payment method (Cash or Cheque)
+    string resolvedLocation = !string.IsNullOrWhiteSpace(dto.LocationAddress)
+        ? dto.LocationAddress.Trim()
+        : (dto.Latitude != 0 && dto.Longitude != 0
+            ? $"GPS: {dto.Latitude:F6}, {dto.Longitude:F6}"
+            : (!string.IsNullOrWhiteSpace(dto.CustomerAddress)
+                ? dto.CustomerAddress.Trim()
+                : "Galle Road, Colombo 03, Western Province, Sri Lanka"));
+    if (resolvedLocation.Length > 250) resolvedLocation = resolvedLocation.Substring(0, 250);
+
+    // ChequeBranch: only populated for Cheque payments; empty for Cash payments
+    bool isChequePayment = string.Equals(dto.PaymentMethod?.Trim(), "cheque", StringComparison.OrdinalIgnoreCase);
+    string resolvedBranch = isChequePayment
+        ? (!string.IsNullOrWhiteSpace(dto.Branch)
+            ? dto.Branch.Trim()
+            : (resolvedLocation.Length > 100 ? resolvedLocation.Substring(0, 100) : resolvedLocation))
+        : "";
+
+    if (dto.AllocatedInvoices != null && dto.AllocatedInvoices.Count > 0)
+    {
+        decimal totalSettled = dto.AllocatedInvoices.Sum(x => Convert.ToDecimal(x.AmountSettled));
+        decimal unallocatedAdvance = Convert.ToDecimal(dto.TotalAmount) - totalSettled;
+        if (unallocatedAdvance < 0m) unallocatedAdvance = 0m;
+
+        for (int idx = 0; idx < dto.AllocatedInvoices.Count; idx++)
+        {
+            var item = dto.AllocatedInvoices[idx];
+            if (int.TryParse(item.InvoiceNo, out int invNoInt))
+            {
+                decimal itemExAmount = 0m;
+                if (item.ExcessAmount.HasValue && item.ExcessAmount.Value > 0)
+                {
+                    itemExAmount = Convert.ToDecimal(item.ExcessAmount.Value);
+                }
+                else if (item.ExAmount.HasValue && item.ExAmount.Value > 0)
+                {
+                    itemExAmount = Convert.ToDecimal(item.ExAmount.Value);
+                }
+                else if (unallocatedAdvance > 0.01m && (dto.AllocatedInvoices.Count == 1 || idx == dto.AllocatedInvoices.Count - 1))
+                {
+                    itemExAmount = unallocatedAdvance;
+                }
+
+                // Write to AppInvoice in Main ERP (DO NOT TOUCH dbo.Invoice!)
+                using var appInvCmd = erpConn.CreateCommand();
+                appInvCmd.CommandText = @"
+                    INSERT INTO dbo.AppInvoice 
+                    (InvNo, Date, CCode, CName, InVal, SetAmt, Branch, SettleType, CrPeriod, DOther1, DOther2, Other1, Other2,
+                     PayType, Bank, ChequeBranch, ChequeNo, ChequeDate, Details1, Details2, Details3, ExAmount)
+                    VALUES 
+                    (@inv, @date, @cCode, @cName, @inVal, @setAmt, 'Jay Pharma', @settleType, 0, @remBal, @totAmt, @mrNo, @details,
+                     @payType, @bank, @chqBranch, @chqNo, @chqDate, @det1, @det2, @det3, @exAmt);";
+
+                appInvCmd.Parameters.AddWithValue("@inv", invNoInt);
+                appInvCmd.Parameters.AddWithValue("@date", DateTime.Now.Date);
+                appInvCmd.Parameters.AddWithValue("@cCode", numericCustCode);
+                appInvCmd.Parameters.AddWithValue("@cName", dto.CustomerName?.Trim() ?? "");
+                appInvCmd.Parameters.AddWithValue("@inVal", item.InvoiceAmount);
+                appInvCmd.Parameters.AddWithValue("@setAmt", item.AmountSettled);
+                appInvCmd.Parameters.AddWithValue("@settleType", item.RemainingBalance <= 0.01 ? "Settled" : "Part Settled");
+                appInvCmd.Parameters.AddWithValue("@remBal", item.RemainingBalance);
+                appInvCmd.Parameters.AddWithValue("@totAmt", dto.TotalAmount);
+                appInvCmd.Parameters.AddWithValue("@mrNo", dto.ManualReceiptNo?.Trim() ?? "");
+                appInvCmd.Parameters.AddWithValue("@details", $"Collector: {dto.CollectorName ?? ""}");
+                appInvCmd.Parameters.AddWithValue("@payType", string.IsNullOrWhiteSpace(dto.PaymentMethod) ? "CASH" : dto.PaymentMethod.Trim());
+                appInvCmd.Parameters.AddWithValue("@bank", dto.Bank?.Trim() ?? "");
+                appInvCmd.Parameters.AddWithValue("@chqBranch", resolvedBranch);
+                appInvCmd.Parameters.AddWithValue("@chqNo", dto.ChequeNumber?.Trim() ?? "");
+                appInvCmd.Parameters.AddWithValue("@chqDate", dto.ChequeDate.HasValue ? (object)dto.ChequeDate.Value.Date : DBNull.Value);
+                appInvCmd.Parameters.AddWithValue("@det1", dto.Comments?.Trim() ?? "");
+                appInvCmd.Parameters.AddWithValue("@det2", resolvedLocation);
+                appInvCmd.Parameters.AddWithValue("@det3", "");
+                appInvCmd.Parameters.AddWithValue("@exAmt", itemExAmount);
+                await appInvCmd.ExecuteNonQueryAsync();
+            }
+        }
+    }
+    else if (dto.TotalAmount > 0)
+    {
+        // Advance payment without specific invoice allocation
+        using var appInvCmd = erpConn.CreateCommand();
+        appInvCmd.CommandText = @"
+            INSERT INTO dbo.AppInvoice 
+            (InvNo, Date, CCode, CName, InVal, SetAmt, Branch, SettleType, CrPeriod, DOther1, DOther2, Other1, Other2,
+             PayType, Bank, ChequeBranch, ChequeNo, ChequeDate, Details1, Details2, Details3, ExAmount)
+            VALUES 
+            (0, @date, @cCode, @cName, 0, @setAmt, 'Jay Pharma', 'Advance', 0, 0, @totAmt, @mrNo, @details,
+             @payType, @bank, @chqBranch, @chqNo, @chqDate, @det1, @det2, @det3, 0);";
+
+        appInvCmd.Parameters.AddWithValue("@date", DateTime.Now.Date);
+        appInvCmd.Parameters.AddWithValue("@cCode", numericCustCode);
+        appInvCmd.Parameters.AddWithValue("@cName", dto.CustomerName?.Trim() ?? "");
+        appInvCmd.Parameters.AddWithValue("@setAmt", dto.TotalAmount);
+        appInvCmd.Parameters.AddWithValue("@totAmt", dto.TotalAmount);
+        appInvCmd.Parameters.AddWithValue("@mrNo", dto.ManualReceiptNo?.Trim() ?? "");
+        appInvCmd.Parameters.AddWithValue("@details", $"Advance | Collector: {dto.CollectorName ?? ""}");
+        appInvCmd.Parameters.AddWithValue("@payType", string.IsNullOrWhiteSpace(dto.PaymentMethod) ? "CASH" : dto.PaymentMethod.Trim());
+        appInvCmd.Parameters.AddWithValue("@bank", dto.Bank?.Trim() ?? "");
+        appInvCmd.Parameters.AddWithValue("@chqBranch", resolvedBranch);
+        appInvCmd.Parameters.AddWithValue("@chqNo", dto.ChequeNumber?.Trim() ?? "");
+        appInvCmd.Parameters.AddWithValue("@chqDate", dto.ChequeDate.HasValue ? (object)dto.ChequeDate.Value.Date : DBNull.Value);
+        appInvCmd.Parameters.AddWithValue("@det1", dto.Comments?.Trim() ?? "");
+        appInvCmd.Parameters.AddWithValue("@det2", resolvedLocation);
+        appInvCmd.Parameters.AddWithValue("@det3", "");
+        await appInvCmd.ExecuteNonQueryAsync();
+    }
+}
+
 // 6. Record Customer Payment & Generate Receipt (Realtime in Both Databases)
 app.MapPost("/api/receipts", async (CreateReceiptDto dto, IMemoryCache cache) =>
 {
     Console.WriteLine($"[POST /api/receipts] Incoming receipt: '{dto.ManualReceiptNo}', Method: '{dto.PaymentMethod}', Amount: Rs. {dto.TotalAmount}, Customer: '{dto.CustomerCode}'");
+
+    if (string.IsNullOrWhiteSpace(dto.ManualReceiptNo))
+        return Results.BadRequest(new { success = false, error = "Manual receipt number is required." });
+
+    if (dto.TotalAmount <= 0)
+        return Results.BadRequest(new { success = false, error = "Receipt amount must be greater than Rs. 0.00." });
 
     using var conn = new SqlConnection(connectionString);
     await conn.OpenAsync();
@@ -1250,277 +1513,20 @@ app.MapPost("/api/receipts", async (CreateReceiptDto dto, IMemoryCache cache) =>
             {
                 tx.Rollback();
                 Console.WriteLine($"[POST /api/receipts REJECTED]: Receipt '{dto.ManualReceiptNo}' is already used in JayPharmaApp Receipts!");
-                return Results.BadRequest(new { error = $"Manual receipt number '{dto.ManualReceiptNo}' is already used. Must be unique." });
+                return Results.BadRequest(new { success = false, error = $"Manual receipt number '{dto.ManualReceiptNo}' is already used. Must be unique." });
             }
         }
 
-        // 2. Ensure Collector & Customer exist in JayPharmaApp (to satisfy FK constraints)
-        using (var ensureCmd = conn.CreateCommand())
-        {
-            ensureCmd.Transaction = tx;
-            ensureCmd.CommandText = @"
-                IF NOT EXISTS (SELECT 1 FROM Collectors WHERE CollectorId = @colId)
-                BEGIN
-                    INSERT INTO Collectors (CollectorId, Username, PasswordHash, FullName, Branch, IsActive, CreatedAt)
-                    VALUES (@colId, @colId, 'HASH_AUTOGEN', @colName, 'Jay Pharma', 1, GETDATE());
-                END
-
-                IF NOT EXISTS (SELECT 1 FROM Customers WHERE CustomerCode = @cCode)
-                BEGIN
-                    INSERT INTO Customers (CustomerCode, CustomerName, Address, Phone, Email, Town, CreditLimit, IsActive, CreatedAt)
-                    VALUES (@cCode, @cName, @cAddr, '', '', 'Jay Pharma', 3000000.0, 1, GETDATE());
-                END";
-            ensureCmd.Parameters.AddWithValue("@colId", (object?)dto.CollectorId ?? "COL-042");
-            ensureCmd.Parameters.AddWithValue("@colName", (object?)dto.CollectorName ?? "Collector");
-            ensureCmd.Parameters.AddWithValue("@cCode", (object?)dto.CustomerCode ?? "");
-            ensureCmd.Parameters.AddWithValue("@cName", (object?)dto.CustomerName ?? "");
-            ensureCmd.Parameters.AddWithValue("@cAddr", (object?)dto.CustomerAddress ?? "");
-            await ensureCmd.ExecuteNonQueryAsync();
-        }
-
-        // 3. Insert Receipt Header in JayPharmaApp
-        using (var insertCmd = conn.CreateCommand())
-        {
-            insertCmd.Transaction = tx;
-            insertCmd.CommandText = @"
-                INSERT INTO Receipts 
-                (ManualReceiptNo, CustomerCode, CustomerName, CustomerAddress, CustomerPhone, PaymentMethod, 
-                 Bank, Branch, ChequeNumber, ChequeDate, TotalAmount, Comments, IsAdvancePayment, 
-                 CollectorId, CollectorName, Latitude, Longitude, LocationAddress, CreatedAt, SyncStatus)
-                VALUES 
-                (@rNo, @cCode, @cName, @cAddr, @cPhone, @method, 
-                 @bank, @branch, @chqNo, @chqDate, @amount, @comments, @isAdv, 
-                 @colId, @colName, @lat, @lng, @locAddr, @createdAt, 'REALTIME')";
-
-            insertCmd.Parameters.AddWithValue("@rNo", dto.ManualReceiptNo.Trim());
-            insertCmd.Parameters.AddWithValue("@cCode", (object?)dto.CustomerCode ?? "");
-            insertCmd.Parameters.AddWithValue("@cName", (object?)dto.CustomerName ?? "");
-            insertCmd.Parameters.AddWithValue("@cAddr", (object?)dto.CustomerAddress ?? "");
-            insertCmd.Parameters.AddWithValue("@cPhone", (object?)dto.CustomerPhone ?? DBNull.Value);
-            insertCmd.Parameters.AddWithValue("@method", (object?)dto.PaymentMethod?.ToUpper() ?? "CASH");
-            insertCmd.Parameters.AddWithValue("@bank", (object?)dto.Bank ?? DBNull.Value);
-            insertCmd.Parameters.AddWithValue("@branch", (object?)dto.Branch ?? DBNull.Value);
-            insertCmd.Parameters.AddWithValue("@chqNo", (object?)dto.ChequeNumber ?? DBNull.Value);
-            insertCmd.Parameters.AddWithValue("@chqDate", dto.ChequeDate.HasValue ? (object)dto.ChequeDate.Value.Date : DBNull.Value);
-            insertCmd.Parameters.AddWithValue("@amount", dto.TotalAmount);
-            insertCmd.Parameters.AddWithValue("@comments", (object?)dto.Comments ?? DBNull.Value);
-            insertCmd.Parameters.AddWithValue("@isAdv", dto.AllocatedInvoices == null || dto.AllocatedInvoices.Count == 0);
-            insertCmd.Parameters.AddWithValue("@colId", (object?)dto.CollectorId ?? "COL-DEFAULT");
-            insertCmd.Parameters.AddWithValue("@colName", (object?)dto.CollectorName ?? "Collector");
-            string headerLocation = !string.IsNullOrWhiteSpace(dto.LocationAddress)
-                ? dto.LocationAddress.Trim()
-                : (dto.Latitude != 0 && dto.Longitude != 0
-                    ? $"GPS: {dto.Latitude:F6}, {dto.Longitude:F6}"
-                    : (!string.IsNullOrWhiteSpace(dto.CustomerAddress) 
-                        ? dto.CustomerAddress.Trim() 
-                        : "Galle Road, Colombo 03, Western Province, Sri Lanka"));
-
-            insertCmd.Parameters.AddWithValue("@lat", dto.Latitude != 0 ? dto.Latitude : 6.927079);
-            insertCmd.Parameters.AddWithValue("@lng", dto.Longitude != 0 ? dto.Longitude : 79.861244);
-            insertCmd.Parameters.AddWithValue("@locAddr", headerLocation);
-            insertCmd.Parameters.AddWithValue("@createdAt", DateTime.Now);
-
-            await insertCmd.ExecuteNonQueryAsync();
-        }
-
-        // 4. Insert Allocated Invoices in JayPharmaApp
-        if (dto.AllocatedInvoices != null)
-        {
-            decimal totalSettledApp = dto.AllocatedInvoices.Sum(x => Convert.ToDecimal(x.AmountSettled));
-            decimal unallocatedAdvanceApp = Convert.ToDecimal(dto.TotalAmount) - totalSettledApp;
-            if (unallocatedAdvanceApp < 0m) unallocatedAdvanceApp = 0m;
-
-            for (int i = 0; i < dto.AllocatedInvoices.Count; i++)
-            {
-                var item = dto.AllocatedInvoices[i];
-                decimal itemEx = 0m;
-                if (item.ExcessAmount.HasValue && item.ExcessAmount.Value > 0)
-                    itemEx = Convert.ToDecimal(item.ExcessAmount.Value);
-                else if (item.ExAmount.HasValue && item.ExAmount.Value > 0)
-                    itemEx = Convert.ToDecimal(item.ExAmount.Value);
-                else if (unallocatedAdvanceApp > 0.01m && (dto.AllocatedInvoices.Count == 1 || i == dto.AllocatedInvoices.Count - 1))
-                    itemEx = unallocatedAdvanceApp;
-
-                using var itemCmd = conn.CreateCommand();
-                itemCmd.Transaction = tx;
-                itemCmd.CommandText = @"
-                    IF NOT EXISTS (SELECT 1 FROM Invoices WHERE InvoiceNo = @invNo)
-                    BEGIN
-                        INSERT INTO Invoices (InvoiceNo, CustomerCode, InvoiceDate, DeliveryDate, TotalAmount, OutstandingBalance, Status, CreatedAt)
-                        VALUES (@invNo, @cCode, @invDate, @invDate, @invAmt, @invAmt, 'PENDING', GETDATE());
-                    END
-
-                    INSERT INTO ReceiptInvoices 
-                    (ManualReceiptNo, ItemIndex, InvoiceNo, InvoiceDate, InvoiceAmount, AmountSettled, RemainingBalance, ExAmount)
-                    VALUES 
-                    (@rNo, @idx, @invNo, @invDate, @invAmt, @settled, @remBal, @exAmt);
-
-                    UPDATE Invoices 
-                    SET OutstandingBalance = CASE 
-                        WHEN OutstandingBalance - @settled < 0 THEN 0 
-                        ELSE OutstandingBalance - @settled 
-                    END,
-                    Status = CASE 
-                        WHEN OutstandingBalance - @settled <= 0.01 THEN 'SETTLED' 
-                        ELSE 'PARTIAL' 
-                    END
-                    WHERE InvoiceNo = @invNo;";
-
-                itemCmd.Parameters.AddWithValue("@cCode", (object?)dto.CustomerCode ?? "");
-                itemCmd.Parameters.AddWithValue("@rNo", dto.ManualReceiptNo.Trim());
-                itemCmd.Parameters.AddWithValue("@idx", i + 1);
-                itemCmd.Parameters.AddWithValue("@invNo", item.InvoiceNo);
-                itemCmd.Parameters.AddWithValue("@invDate", item.InvoiceDate);
-                itemCmd.Parameters.AddWithValue("@invAmt", item.InvoiceAmount);
-                itemCmd.Parameters.AddWithValue("@settled", item.AmountSettled);
-                itemCmd.Parameters.AddWithValue("@remBal", item.RemainingBalance);
-                itemCmd.Parameters.AddWithValue("@exAmt", itemEx);
-
-                await itemCmd.ExecuteNonQueryAsync();
-            }
-        }
-
-        // 5. Record Audit Log in JayPharmaApp
-        using (var auditCmd = conn.CreateCommand())
-        {
-            auditCmd.Transaction = tx;
-            auditCmd.CommandText = @"
-                INSERT INTO AuditLogs (Action, ReferenceNo, CollectorId, CollectorName, Details, Timestamp)
-                VALUES ('CREATE_RECEIPT', @ref, @cId, @cName, @details, GETDATE())";
-            auditCmd.Parameters.AddWithValue("@ref", dto.ManualReceiptNo.Trim());
-            auditCmd.Parameters.AddWithValue("@cId", dto.CollectorId);
-            auditCmd.Parameters.AddWithValue("@cName", dto.CollectorName);
-            auditCmd.Parameters.AddWithValue("@details", $"Created receipt for {dto.CustomerName} - Rs. {dto.TotalAmount} ({dto.PaymentMethod})");
-            await auditCmd.ExecuteNonQueryAsync();
-        }
-
+        await InsertReceiptInTransactionAsync(conn, tx, dto);
         tx.Commit();
 
-        // 5. REALTIME SYNC TO MAIN ERP (from MainDatabaseConfig)
+        // Realtime Sync to Main ERP (after commit so ERP glitches never lose committed receipts)
         try
         {
             var mainErpConnStr = await GetMainErpConnectionStringAsync();
             using var erpConn = new SqlConnection(mainErpConnStr);
             await erpConn.OpenAsync();
-
-            int numericReceiptNo = 0;
-            var numMatch = Regex.Match(dto.ManualReceiptNo, @"\d+");
-            if (numMatch.Success) int.TryParse(numMatch.Value, out numericReceiptNo);
-
-            int numericCustCode = 0;
-            int.TryParse(dto.CustomerCode, out numericCustCode);
-
-            // Ensure GPS location / address is never empty for any payment method (Cash or Cheque)
-            string resolvedLocation = !string.IsNullOrWhiteSpace(dto.LocationAddress)
-                ? dto.LocationAddress.Trim()
-                : (dto.Latitude != 0 && dto.Longitude != 0
-                    ? $"GPS: {dto.Latitude:F6}, {dto.Longitude:F6}"
-                    : (!string.IsNullOrWhiteSpace(dto.CustomerAddress) 
-                        ? dto.CustomerAddress.Trim() 
-                        : "Galle Road, Colombo 03, Western Province, Sri Lanka"));
-            if (resolvedLocation.Length > 250) resolvedLocation = resolvedLocation.Substring(0, 250);
-
-            // ChequeBranch: only populated for Cheque payments; empty for Cash payments
-            bool isChequePayment = string.Equals(dto.PaymentMethod?.Trim(), "cheque", StringComparison.OrdinalIgnoreCase);
-            string resolvedBranch = isChequePayment
-                ? (!string.IsNullOrWhiteSpace(dto.Branch)
-                    ? dto.Branch.Trim()
-                    : (resolvedLocation.Length > 100 ? resolvedLocation.Substring(0, 100) : resolvedLocation))
-                : "";
-
-            if (dto.AllocatedInvoices != null && dto.AllocatedInvoices.Count > 0)
-            {
-                decimal totalSettled = dto.AllocatedInvoices.Sum(x => Convert.ToDecimal(x.AmountSettled));
-                decimal unallocatedAdvance = Convert.ToDecimal(dto.TotalAmount) - totalSettled;
-                if (unallocatedAdvance < 0m) unallocatedAdvance = 0m;
-
-                for (int idx = 0; idx < dto.AllocatedInvoices.Count; idx++)
-                {
-                    var item = dto.AllocatedInvoices[idx];
-                    if (int.TryParse(item.InvoiceNo, out int invNoInt))
-                    {
-                        // Calculate ExAmount for this invoice:
-                        decimal itemExAmount = 0m;
-                        if (item.ExcessAmount.HasValue && item.ExcessAmount.Value > 0)
-                        {
-                            itemExAmount = Convert.ToDecimal(item.ExcessAmount.Value);
-                        }
-                        else if (item.ExAmount.HasValue && item.ExAmount.Value > 0)
-                        {
-                            itemExAmount = Convert.ToDecimal(item.ExAmount.Value);
-                        }
-                        else if (unallocatedAdvance > 0.01m && (dto.AllocatedInvoices.Count == 1 || idx == dto.AllocatedInvoices.Count - 1))
-                        {
-                            itemExAmount = unallocatedAdvance;
-                        }
-
-                        // 1. Write to AppInvoice in Main ERP (DO NOT TOUCH dbo.Invoice!)
-                        using var appInvCmd = erpConn.CreateCommand();
-                        appInvCmd.CommandText = @"
-                            INSERT INTO dbo.AppInvoice 
-                            (InvNo, Date, CCode, CName, InVal, SetAmt, Branch, SettleType, CrPeriod, DOther1, DOther2, Other1, Other2,
-                             PayType, Bank, ChequeBranch, ChequeNo, ChequeDate, Details1, Details2, Details3, ExAmount)
-                            VALUES 
-                            (@inv, @date, @cCode, @cName, @inVal, @setAmt, 'Jay Pharma', @settleType, 0, @remBal, @totAmt, @mrNo, @details,
-                             @payType, @bank, @chqBranch, @chqNo, @chqDate, @det1, @det2, @det3, @exAmt);";
-
-                        appInvCmd.Parameters.AddWithValue("@inv", invNoInt);
-                        appInvCmd.Parameters.AddWithValue("@date", DateTime.Now.Date);
-                        appInvCmd.Parameters.AddWithValue("@cCode", numericCustCode);
-                        appInvCmd.Parameters.AddWithValue("@cName", dto.CustomerName?.Trim() ?? "");
-                        appInvCmd.Parameters.AddWithValue("@inVal", item.InvoiceAmount);
-                        appInvCmd.Parameters.AddWithValue("@setAmt", item.AmountSettled);
-                        appInvCmd.Parameters.AddWithValue("@settleType", item.RemainingBalance <= 0.01 ? "Settled" : "Part Settled");
-                        appInvCmd.Parameters.AddWithValue("@remBal", item.RemainingBalance);
-                        appInvCmd.Parameters.AddWithValue("@totAmt", dto.TotalAmount);
-                        appInvCmd.Parameters.AddWithValue("@mrNo", dto.ManualReceiptNo?.Trim() ?? "");
-                        appInvCmd.Parameters.AddWithValue("@details", $"Collector: {dto.CollectorName ?? ""}");
-
-                        // New columns (avoid null values as requested)
-                        appInvCmd.Parameters.AddWithValue("@payType", string.IsNullOrWhiteSpace(dto.PaymentMethod) ? "CASH" : dto.PaymentMethod.Trim());
-                        appInvCmd.Parameters.AddWithValue("@bank", dto.Bank?.Trim() ?? "");
-                        appInvCmd.Parameters.AddWithValue("@chqBranch", resolvedBranch);
-                        appInvCmd.Parameters.AddWithValue("@chqNo", dto.ChequeNumber?.Trim() ?? "");
-                        appInvCmd.Parameters.AddWithValue("@chqDate", dto.ChequeDate.HasValue ? (object)dto.ChequeDate.Value.Date : DBNull.Value);
-                        appInvCmd.Parameters.AddWithValue("@det1", dto.Comments?.Trim() ?? "");
-                        appInvCmd.Parameters.AddWithValue("@det2", resolvedLocation);
-                        appInvCmd.Parameters.AddWithValue("@det3", "");
-                        appInvCmd.Parameters.AddWithValue("@exAmt", itemExAmount);
-                        await appInvCmd.ExecuteNonQueryAsync();
-                    }
-                }
-            }
-            else if (dto.TotalAmount > 0)
-            {
-                // Advance payment without specific invoice allocation
-                using var appInvCmd = erpConn.CreateCommand();
-                appInvCmd.CommandText = @"
-                    INSERT INTO dbo.AppInvoice 
-                    (InvNo, Date, CCode, CName, InVal, SetAmt, Branch, SettleType, CrPeriod, DOther1, DOther2, Other1, Other2,
-                     PayType, Bank, ChequeBranch, ChequeNo, ChequeDate, Details1, Details2, Details3, ExAmount)
-                    VALUES 
-                    (0, @date, @cCode, @cName, 0, @setAmt, 'Jay Pharma', 'Advance', 0, 0, @totAmt, @mrNo, @details,
-                     @payType, @bank, @chqBranch, @chqNo, @chqDate, @det1, @det2, @det3, 0);";
-
-                appInvCmd.Parameters.AddWithValue("@date", DateTime.Now.Date);
-                appInvCmd.Parameters.AddWithValue("@cCode", numericCustCode);
-                appInvCmd.Parameters.AddWithValue("@cName", dto.CustomerName?.Trim() ?? "");
-                appInvCmd.Parameters.AddWithValue("@setAmt", dto.TotalAmount);
-                appInvCmd.Parameters.AddWithValue("@totAmt", dto.TotalAmount);
-                appInvCmd.Parameters.AddWithValue("@mrNo", dto.ManualReceiptNo?.Trim() ?? "");
-                appInvCmd.Parameters.AddWithValue("@details", $"Advance | Collector: {dto.CollectorName ?? ""}");
-
-                // New columns (avoid null values as requested)
-                appInvCmd.Parameters.AddWithValue("@payType", string.IsNullOrWhiteSpace(dto.PaymentMethod) ? "CASH" : dto.PaymentMethod.Trim());
-                appInvCmd.Parameters.AddWithValue("@bank", dto.Bank?.Trim() ?? "");
-                appInvCmd.Parameters.AddWithValue("@chqBranch", resolvedBranch);
-                appInvCmd.Parameters.AddWithValue("@chqNo", dto.ChequeNumber?.Trim() ?? "");
-                appInvCmd.Parameters.AddWithValue("@chqDate", dto.ChequeDate.HasValue ? (object)dto.ChequeDate.Value.Date : DBNull.Value);
-                appInvCmd.Parameters.AddWithValue("@det1", dto.Comments?.Trim() ?? "");
-                appInvCmd.Parameters.AddWithValue("@det2", resolvedLocation);
-                appInvCmd.Parameters.AddWithValue("@det3", "");
-                await appInvCmd.ExecuteNonQueryAsync();
-            }
+            await SyncReceiptToMainErpAsync(erpConn, dto);
         }
         catch (Exception erpEx)
         {
@@ -1534,6 +1540,90 @@ app.MapPost("/api/receipts", async (CreateReceiptDto dto, IMemoryCache cache) =>
     catch (Exception ex)
     {
         tx.Rollback();
+        return Results.Json(new { success = false, error = ex.Message }, statusCode: 500);
+    }
+});
+
+// 6a. Atomic Multi-Cheque Batch Receipt Creation (all-or-nothing in a single SQL transaction)
+app.MapPost("/api/receipts/batch", async (CreateReceiptBatchDto req, IMemoryCache cache) =>
+{
+    if (req.Receipts == null || req.Receipts.Count == 0)
+        return Results.BadRequest(new { success = false, error = "Batch contains no receipts." });
+
+    var seenNos = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    foreach (var dto in req.Receipts)
+    {
+        if (string.IsNullOrWhiteSpace(dto.ManualReceiptNo))
+            return Results.BadRequest(new { success = false, error = "Every receipt in the batch must have a manual receipt number." });
+
+        if (dto.TotalAmount <= 0)
+            return Results.BadRequest(new { success = false, error = $"Receipt '{dto.ManualReceiptNo.Trim()}' amount must be greater than Rs. 0.00." });
+
+        var normNo = dto.ManualReceiptNo.Trim();
+        if (!seenNos.Add(normNo))
+            return Results.BadRequest(new { success = false, error = $"Duplicate receipt number '{normNo}' in batch. Each cheque requires a unique receipt number." });
+    }
+
+    Console.WriteLine($"[POST /api/receipts/batch] Incoming batch of {req.Receipts.Count} receipts: {string.Join(", ", req.Receipts.Select(r => r.ManualReceiptNo.Trim()))}");
+
+    using var conn = new SqlConnection(connectionString);
+    await conn.OpenAsync();
+    using var tx = conn.BeginTransaction();
+
+    try
+    {
+        foreach (var dto in req.Receipts)
+        {
+            using var checkCmd = conn.CreateCommand();
+            checkCmd.Transaction = tx;
+            checkCmd.CommandText = "SELECT COUNT(1) FROM Receipts WHERE UPPER(LTRIM(RTRIM(ManualReceiptNo))) = UPPER(@r)";
+            checkCmd.Parameters.AddWithValue("@r", dto.ManualReceiptNo.Trim());
+            int exists = Convert.ToInt32(await checkCmd.ExecuteScalarAsync());
+            if (exists > 0)
+            {
+                tx.Rollback();
+                Console.WriteLine($"[POST /api/receipts/batch REJECTED]: Receipt '{dto.ManualReceiptNo}' is already used!");
+                return Results.BadRequest(new { success = false, error = $"Manual receipt number '{dto.ManualReceiptNo}' is already used. Must be unique." });
+            }
+        }
+
+        foreach (var dto in req.Receipts)
+        {
+            await InsertReceiptInTransactionAsync(conn, tx, dto);
+        }
+
+        tx.Commit();
+
+        // Realtime Sync to Main ERP (single connection after commit)
+        try
+        {
+            var mainErpConnStr = await GetMainErpConnectionStringAsync();
+            using var erpConn = new SqlConnection(mainErpConnStr);
+            await erpConn.OpenAsync();
+            foreach (var dto in req.Receipts)
+            {
+                await SyncReceiptToMainErpAsync(erpConn, dto);
+            }
+        }
+        catch (Exception erpEx)
+        {
+            Console.WriteLine($"[Main ERP Batch Realtime Sync Warning]: {erpEx.Message}");
+        }
+
+        cache.Remove("customers_all");
+        cache.Remove("receipts_all");
+        return Results.Ok(new
+        {
+            success = true,
+            count = req.Receipts.Count,
+            receiptNos = req.Receipts.Select(r => r.ManualReceiptNo.Trim()).ToList(),
+            message = $"{req.Receipts.Count} receipts recorded atomically."
+        });
+    }
+    catch (Exception ex)
+    {
+        tx.Rollback();
+        Console.WriteLine($"[POST /api/receipts/batch Error]: {ex.Message}");
         return Results.Json(new { success = false, error = ex.Message }, statusCode: 500);
     }
 });
@@ -4998,6 +5088,8 @@ record CreateReceiptDto(
     string? LocationAddress,
     List<ReceiptInvoiceItemDto>? AllocatedInvoices
 );
+
+record CreateReceiptBatchDto(List<CreateReceiptDto> Receipts);
 
 record ReceiptInvoiceItemDto(
     string InvoiceNo,

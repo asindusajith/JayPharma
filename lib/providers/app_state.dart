@@ -1208,58 +1208,91 @@ class AppState extends ChangeNotifier {
     return toggleInvoice(draftInvoices[index]);
   }
 
-  // Validation before proceeding to Review Screen (Step 3)
-  String? validateDraftPayment() {
-    if (!isAdmin && isDayEndFinalized) {
-      return 'Day-end process has been completed for today. No further payments can be recorded.';
+  // Static pure validator for multi-cheque entries (used by validateDraftPayment and unit tests)
+  static String? validateMultiChequeDetails({
+    required String currentChequeNumber,
+    required DateTime? currentChequeDate,
+    required double totalPaymentAmount,
+    required List<DraftChequeItem> extraCheques,
+    required String baseManualReceiptNo,
+    required Iterable<String> existingReceiptNos,
+    bool isSinhala = false,
+  }) {
+    final digits = currentChequeNumber.replaceAll(RegExp(r'\D'), '');
+    if (digits.isEmpty) {
+      return isSinhala
+          ? 'චෙක්පත් ගෙවීම් සඳහා චෙක්පත් අංකය ඇතුළත් කිරීම අනිවාර්ය වේ.'
+          : 'Cheque number is mandatory for cheque payment.';
     }
-    if (draftCustomer == null) {
-      return 'Please select a customer.';
+    if (digits.length != 13) {
+      return isSinhala
+          ? 'චෙක්පත් අංකය සම්පූර්ණයෙන්ම ඇතුළත් කළ යුතුය (ඉලක්කම් 13ක්: චෙක්පත් අංකය, බැංකු කේතය, ශාඛා කේතය). දැනට ඇතුළත් කර ඇත්තේ ඉලක්කම් ${digits.length} කි.'
+          : 'Cheque number must be fully entered (13 digits: Cheque No, Bank Code, Branch Code). Currently entered: ${digits.length}/13 digits.';
     }
-    if (draftPaymentMethod == PaymentMethod.cheque) {
-      final digits = (draftChequeNumber ?? '').replaceAll(RegExp(r'\D'), '');
-      if (digits.isEmpty) {
-        return currentLanguage == 'si'
-            ? 'චෙක්පත් ගෙවීම් සඳහා චෙක්පත් අංකය ඇතුළත් කිරීම අනිවාර්ය වේ.'
-            : 'Cheque number is mandatory for cheque payment.';
+    if (currentChequeDate == null) {
+      return isSinhala
+          ? 'චෙක්පත් දිනය තෝරාගැනීම අනිවාර්ය වේ.'
+          : 'Cheque date is mandatory for cheque payment.';
+    }
+
+    final seenCheques = <String>{digits};
+    double extraSum = 0.0;
+    for (int i = 0; i < extraCheques.length; i++) {
+      final extra = extraCheques[i];
+      final extraDigits = extra.chequeNumber.replaceAll(RegExp(r'\D'), '');
+      if (extraDigits.length != 13) {
+        return isSinhala
+            ? 'චෙක්පත #${i + 2}: ඉලක්කම් 13ක චෙක්පත් අංකය අනිවාර්ය වේ.'
+            : 'Cheque #${i + 2}: 13-digit cheque number is required.';
       }
-      if (digits.length != 13) {
-        return currentLanguage == 'si'
-            ? 'චෙක්පත් අංකය සම්පූර්ණයෙන්ම ඇතුළත් කළ යුතුය (ඉලක්කම් 13ක්: චෙක්පත් අංකය, බැංකු කේතය, ශාඛා කේතය). දැනට ඇතුළත් කර ඇත්තේ ඉලක්කම් ${digits.length} කි.'
-            : 'Cheque number must be fully entered (13 digits: Cheque No, Bank Code, Branch Code). Currently entered: ${digits.length}/13 digits.';
+      if (!seenCheques.add(extraDigits)) {
+        return isSinhala
+            ? 'එකම චෙක්පත් අංකය ($extraDigits) දෙවරක් ඇතුළත් කර ඇත.'
+            : 'Duplicate cheque number ($extraDigits) detected in this payment.';
       }
-      if (draftChequeDate == null) {
-        return currentLanguage == 'si'
-            ? 'චෙක්පත් දිනය තෝරාගැනීම අනිවාර්ය වේ.'
-            : 'Cheque date is mandatory for cheque payment.';
+      if (extra.chequeDate == null) {
+        return isSinhala
+            ? 'චෙක්පත #${i + 2}: චෙක්පත් දිනය තෝරාගැනීම අනිවාර්ය වේ.'
+            : 'Cheque #${i + 2}: Cheque date is required.';
       }
-      for (int i = 0; i < draftExtraCheques.length; i++) {
-        final extra = draftExtraCheques[i];
-        final extraDigits = extra.chequeNumber.replaceAll(RegExp(r'\D'), '');
-        if (extraDigits.length != 13) {
-          return 'Cheque #${i + 2}: 13-digit cheque number is required.';
+      if (extra.amount <= 0.01) {
+        return isSinhala
+            ? 'චෙක්පත #${i + 2}: මුදල රු. 0.00 ට වැඩි විය යුතුය.'
+            : 'Cheque #${i + 2}: Amount must be greater than Rs. 0.00.';
+      }
+      extraSum += extra.amount;
+    }
+
+    if (extraCheques.isNotEmpty) {
+      final currentChequeAmt = totalPaymentAmount - extraSum;
+      if (currentChequeAmt <= 0.01) {
+        return isSinhala
+            ? 'වත්මන් චෙක්පත සඳහා රු. 0.00 ට වැඩි වලංගු මුදලක් ඇතුළත් කරන්න.'
+            : 'Please enter a valid amount (greater than Rs. 0.00) for the current cheque.';
+      }
+    }
+
+    final cleanBase = baseManualReceiptNo.trim();
+    if (cleanBase.isNotEmpty) {
+      final existingUpper = existingReceiptNos
+          .map((e) => e.trim().toUpperCase())
+          .where((e) => e.isNotEmpty)
+          .toSet();
+      final totalCheques = extraCheques.length + 1;
+      for (int idx = 0; idx < totalCheques; idx++) {
+        final rcptNo = _incrementReceiptNoStatic(cleanBase, idx);
+        if (existingUpper.contains(rcptNo.trim().toUpperCase())) {
+          return isSinhala
+              ? 'රිසිට්පත් අංකය "$rcptNo" දැනටමත් භාවිතා කර ඇත. කරුණාකර අංකය refresh කර නැවත උත්සාහ කරන්න.'
+              : 'Receipt number "$rcptNo" has already been used. Please refresh receipt numbers and try again.';
         }
-        if (extra.chequeDate == null) {
-          return 'Cheque #${i + 2}: Cheque date is required.';
-        }
-        if (extra.amount <= 0) {
-          return 'Cheque #${i + 2}: Amount must be greater than zero.';
-        }
       }
     }
-    if (draftPaymentAmount <= 0) {
-      return 'Please enter a valid payment amount greater than zero.';
-    }
-    if (draftManualReceiptNo.trim().isEmpty) {
-      return 'Manual receipt number is mandatory.';
-    }
-    if (!isReceiptNumberUnique(draftManualReceiptNo)) {
-      return 'Manual receipt number "$draftManualReceiptNo" has already been used. Numbers must be unique and cannot be reused.';
-    }
-    return null; // Valid
+
+    return null;
   }
 
-  String _incrementReceiptNo(String baseNo, int offset) {
+  static String _incrementReceiptNoStatic(String baseNo, int offset) {
     if (offset == 0) return baseNo;
     final m = RegExp(r'^(.*?)(\d+)$').firstMatch(baseNo);
     if (m == null) return '$baseNo$offset';
@@ -1268,6 +1301,65 @@ class AppState extends ChangeNotifier {
     final nextNum = (int.tryParse(numStr) ?? 0) + offset;
     return '$prefix${nextNum.toString().padLeft(numStr.length, '0')}';
   }
+
+  String _formatReceiptSubmitError(Object error) {
+    final lower = error.toString().toLowerCase();
+    final isNetworkIssue = error is TimeoutException ||
+        error is http.ClientException ||
+        lower.contains('socketexception') ||
+        lower.contains('failed host lookup') ||
+        lower.contains('connection refused') ||
+        lower.contains('network is unreachable') ||
+        lower.contains('connection timed out') ||
+        lower.contains('failed to fetch') ||
+        lower.contains('xmlhttprequest error');
+
+    if (isNetworkIssue) {
+      return currentLanguage == 'si'
+          ? 'සර්වර් එකට සම්බන්ධ වීමට නොහැකි විය (Internet / Signal නැත). බිල්පත සුරැකුණේ හෝ print වුණේ නැත. කරුණාකර signal පරීක්ෂා කර නැවත උත්සාහ කරන්න.'
+          : 'Unable to connect to server (No Internet / Signal timeout). Receipt was NOT saved or printed. Please check signal and try again.';
+    }
+
+    final clean = error.toString().replaceFirst(RegExp(r'^Exception:\s*'), '').trim();
+    return clean.isNotEmpty
+        ? clean
+        : (currentLanguage == 'si'
+            ? 'බිල්පත සුරැකීම අසාර්ථක විය. නැවත උත්සාහ කරන්න.'
+            : 'Failed to save receipt. Please try again.');
+  }
+
+  // Validation before proceeding to Review Screen (Step 3)
+  String? validateDraftPayment() {
+    if (!isAdmin && isDayEndFinalized) {
+      return 'Day-end process has been completed for today. No further payments can be recorded.';
+    }
+    if (draftCustomer == null) {
+      return 'Please select a customer.';
+    }
+    if (draftPaymentAmount <= 0) {
+      return 'Please enter a valid payment amount greater than zero.';
+    }
+    if (draftManualReceiptNo.trim().isEmpty) {
+      return 'Manual receipt number is mandatory.';
+    }
+    if (draftPaymentMethod == PaymentMethod.cheque) {
+      final chqErr = validateMultiChequeDetails(
+        currentChequeNumber: draftChequeNumber ?? '',
+        currentChequeDate: draftChequeDate,
+        totalPaymentAmount: draftPaymentAmount,
+        extraCheques: draftExtraCheques,
+        baseManualReceiptNo: draftManualReceiptNo,
+        existingReceiptNos: _receipts.map((r) => r.manualReceiptNo),
+        isSinhala: currentLanguage == 'si',
+      );
+      if (chqErr != null) return chqErr;
+    } else if (!isReceiptNumberUnique(draftManualReceiptNo)) {
+      return 'Manual receipt number "$draftManualReceiptNo" has already been used. Numbers must be unique and cannot be reused.';
+    }
+    return null; // Valid
+  }
+
+  String _incrementReceiptNo(String baseNo, int offset) => _incrementReceiptNoStatic(baseNo, offset);
 
   bool isReceiptNumberUnique(String receiptNo) {
     final cleanNo = receiptNo.trim().toUpperCase();
@@ -1333,10 +1425,18 @@ class AppState extends ChangeNotifier {
             ? draftCustomer!.town
             : 'Colombo');
 
-    // Multi-Cheque Batch Mode: 1 combined printed receipt, N separate DB/AppInvoice receipts
+    // Multi-Cheque Batch Mode: 1 combined printed receipt, N separate DB/AppInvoice receipts saved ATOMICALLY
     if (draftPaymentMethod == PaymentMethod.cheque && draftExtraCheques.isNotEmpty) {
       final extraSum = draftExtraCheques.fold<double>(0.0, (s, c) => s + c.amount);
-      final firstAmt = (draftPaymentAmount - extraSum).clamp(0.0, double.infinity);
+      final firstAmt = draftPaymentAmount - extraSum;
+      if (firstAmt <= 0.01) {
+        throw Exception(
+          currentLanguage == 'si'
+              ? 'වත්මන් චෙක්පත සඳහා රු. 0.00 ට වැඩි වලංගු මුදලක් ඇතුළත් කරන්න.'
+              : 'Please enter a valid amount (greater than Rs. 0.00) for the current cheque.',
+        );
+      }
+
       final cheques = <DraftChequeItem>[
         DraftChequeItem(
           bank: draftBank ?? '',
@@ -1353,9 +1453,14 @@ class AppState extends ChangeNotifier {
         for (final inv in selectedInvoices) inv.invoiceNo: inv.outstandingBalance,
       };
       final createdReceipts = <Receipt>[];
+      final payloads = <Map<String, dynamic>>[];
 
       for (int cIdx = 0; cIdx < cheques.length; cIdx++) {
         final chq = cheques[cIdx];
+        if (chq.amount <= 0.01) {
+          throw Exception('Cheque #${cIdx + 1} amount must be greater than Rs. 0.00.');
+        }
+
         final rcptNo = _incrementReceiptNo(draftManualReceiptNo.trim(), cIdx);
         double remainingChequeAmt = chq.amount;
         final chqItems = <ReceiptInvoiceItem>[];
@@ -1407,47 +1512,65 @@ class AppState extends ChangeNotifier {
           syncStatus: SyncStatus.synced,
         );
 
-        _receipts.insert(0, r);
         createdReceipts.add(r);
+        payloads.add({
+          'manualReceiptNo': r.manualReceiptNo,
+          'customerCode': r.customerCode,
+          'customerName': r.customerName,
+          'customerAddress': r.customerAddress,
+          'customerPhone': r.customerPhone,
+          'paymentMethod': 'CHEQUE',
+          'bank': r.bank,
+          'branch': r.branch,
+          'chequeNumber': r.chequeNumber,
+          'chequeDate': r.chequeDate?.toIso8601String(),
+          'totalAmount': r.totalAmount,
+          'comments': r.comments,
+          'collectorId': r.collectorId,
+          'collectorName': r.collectorName,
+          'latitude': r.latitude,
+          'longitude': r.longitude,
+          'locationAddress': r.locationAddress,
+          'allocatedInvoices': r.allocatedInvoices.map((e) => e.toJson()).toList(),
+        });
+      }
 
+      // Send ONE atomic batch request BEFORE mutating local state or allowing print!
+      bool serverRejected = false;
+      try {
+        final response = await http
+            .post(
+              Uri.parse('$apiBaseUrl/receipts/batch'),
+              headers: {'Content-Type': 'application/json'},
+              body: jsonEncode({'receipts': payloads}),
+            )
+            .timeout(const Duration(seconds: 30));
+
+        Map<String, dynamic>? body;
         try {
-          final payload = {
-            'manualReceiptNo': r.manualReceiptNo,
-            'customerCode': r.customerCode,
-            'customerName': r.customerName,
-            'customerAddress': r.customerAddress,
-            'customerPhone': r.customerPhone,
-            'paymentMethod': 'CHEQUE',
-            'bank': r.bank,
-            'branch': r.branch,
-            'chequeNumber': r.chequeNumber,
-            'chequeDate': r.chequeDate?.toIso8601String(),
-            'totalAmount': r.totalAmount,
-            'comments': r.comments,
-            'collectorId': r.collectorId,
-            'collectorName': r.collectorName,
-            'latitude': r.latitude,
-            'longitude': r.longitude,
-            'locationAddress': r.locationAddress,
-            'allocatedInvoices': r.allocatedInvoices.map((e) => e.toJson()).toList(),
-          };
-          await http.post(
-            Uri.parse('$apiBaseUrl/receipts'),
-            headers: {'Content-Type': 'application/json'},
-            body: jsonEncode(payload),
-          ).timeout(const Duration(seconds: 12));
-        } catch (_) {
-          r.syncStatus = SyncStatus.pendingSync;
+          final decoded = jsonDecode(response.body);
+          if (decoded is Map<String, dynamic>) body = decoded;
+        } catch (_) {}
+
+        if (response.statusCode != 200 || body?['success'] != true) {
+          serverRejected = true;
+          final errMsg = body?['error']?.toString() ??
+              body?['message']?.toString() ??
+              'Server rejected batch receipts (HTTP ${response.statusCode}).';
+          final errLower = errMsg.toLowerCase();
+          if (errLower.contains('already used') || errLower.contains('unique')) {
+            fetchRealtimeReceipts();
+            fetchNextSuggestedReceiptNo();
+          }
+          throw Exception(errMsg);
         }
+      } catch (e) {
+        debugPrint('[Batch API Post Failed]: $e');
+        if (serverRejected) rethrow;
+        throw Exception(_formatReceiptSubmitError(e));
       }
 
-      for (final inv in selectedInvoices) {
-        final originalList = _customerInvoicesMap[draftCustomer!.code] ?? [];
-        final masterInv = originalList.firstWhere((element) => element.invoiceNo == inv.invoiceNo);
-        masterInv.outstandingBalance -= inv.allocatedAmount;
-        if (masterInv.outstandingBalance < 0.01) masterInv.outstandingBalance = 0.0;
-      }
-
+      // ONLY AFTER server confirms atomic commit: update local state & allow printing
       final combined = Receipt(
         manualReceiptNo: createdReceipts.first.manualReceiptNo,
         customerCode: draftCustomer!.code,
@@ -1479,18 +1602,47 @@ class AppState extends ChangeNotifier {
         longitude: effectiveLng,
         locationAddress: effectiveLocationAddress,
         createdAt: DateTime.now(),
-        syncStatus: createdReceipts.every((r) => r.syncStatus == SyncStatus.synced)
-            ? SyncStatus.synced
-            : SyncStatus.pendingSync,
+        syncStatus: SyncStatus.synced,
         groupedReceipts: createdReceipts,
       );
 
+      for (final inv in selectedInvoices) {
+        final originalList = _customerInvoicesMap[draftCustomer!.code] ?? [];
+        final match = originalList.where((element) => element.invoiceNo == inv.invoiceNo);
+        if (match.isNotEmpty) {
+          final masterInv = match.first;
+          masterInv.outstandingBalance -= inv.allocatedAmount;
+          if (masterInv.outstandingBalance < 0.01) masterInv.outstandingBalance = 0.0;
+        }
+      }
+
+      for (final r in createdReceipts) {
+        _receipts.insert(0, r);
+        _auditLogs.insert(0, AuditLog(
+          id: 'AUD-${DateTime.now().millisecondsSinceEpoch}-${r.manualReceiptNo}',
+          action: 'CREATE_RECEIPT',
+          referenceNo: r.manualReceiptNo,
+          collectorId: collectorId,
+          collectorName: collectorName,
+          details: 'Created cheque receipt for ${r.customerName} - Rs. ${r.totalAmount} (Chq: ${r.chequeNumber ?? ""})',
+          timestamp: DateTime.now(),
+        ));
+      }
+
       draftExtraCheques.clear();
+
+      try {
+        await SmsService.sendCustomerPaymentSms(combined);
+      } catch (smsErr) {
+        debugPrint('[SMS Notification Warning]: $smsErr');
+      }
+
+      fetchRealtimeReceipts();
       notifyListeners();
       return combined;
     }
 
-    // Prepare allocated invoice items
+    // Prepare allocated invoice items (do NOT mutate local master data until server confirms!)
     final selectedInvoices = draftInvoices.where((i) => i.isSelected && i.allocatedAmount > 0).toList();
     final items = <ReceiptInvoiceItem>[];
     final totalAllocated = selectedInvoices.fold<double>(0.0, (sum, i) => sum + i.allocatedAmount);
@@ -1498,7 +1650,6 @@ class AppState extends ChangeNotifier {
 
     for (int i = 0; i < selectedInvoices.length; i++) {
       final inv = selectedInvoices[i];
-      // Allocate the excess amount to the last selected invoice (or single invoice)
       final double invExcess = (i == selectedInvoices.length - 1 && overallExcess > 0.01) ? overallExcess : 0.0;
       items.add(ReceiptInvoiceItem(
         itemIndex: i + 1,
@@ -1509,12 +1660,6 @@ class AppState extends ChangeNotifier {
         remainingBalance: (inv.outstandingBalance - inv.allocatedAmount).clamp(0.0, double.infinity),
         excessAmount: invExcess,
       ));
-
-      // Update actual outstanding balance in master data
-      final originalList = _customerInvoicesMap[draftCustomer!.code] ?? [];
-      final masterInv = originalList.firstWhere((element) => element.invoiceNo == inv.invoiceNo);
-      masterInv.outstandingBalance -= inv.allocatedAmount;
-      if (masterInv.outstandingBalance < 0.01) masterInv.outstandingBalance = 0.0;
     }
 
     final newReceipt = Receipt(
@@ -1541,20 +1686,8 @@ class AppState extends ChangeNotifier {
       syncStatus: SyncStatus.synced,
     );
 
-    _receipts.insert(0, newReceipt);
-
-    // Audit Log entry (Section 6)
-    _auditLogs.insert(0, AuditLog(
-      id: 'AUD-${DateTime.now().millisecondsSinceEpoch}',
-      action: 'CREATE_RECEIPT',
-      referenceNo: newReceipt.manualReceiptNo,
-      collectorId: collectorId,
-      collectorName: collectorName,
-      details: 'Created receipt for ${newReceipt.customerName} - Rs. ${newReceipt.totalAmount} (${newReceipt.paymentMethodDisplay})',
-      timestamp: DateTime.now(),
-    ));
-
-    // Realtime API Post to JayPharmaApp & Main ERP (JayPharma on port 5000)
+    // Realtime API Post to JayPharmaApp & Main ERP BEFORE mutating local state or allowing print!
+    bool serverRejected = false;
     try {
       final payload = {
         'manualReceiptNo': newReceipt.manualReceiptNo,
@@ -1585,24 +1718,65 @@ class AppState extends ChangeNotifier {
         }).toList(),
       };
 
-      final response = await http.post(
-        Uri.parse('$apiBaseUrl/receipts'),
-        headers: {'Content-Type': 'application/json'},
-        body: jsonEncode(payload),
-      ).timeout(const Duration(seconds: 15));
+      final response = await http
+          .post(
+            Uri.parse('$apiBaseUrl/receipts'),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode(payload),
+          )
+          .timeout(const Duration(seconds: 30));
 
-      if (response.statusCode != 200) {
-        final body = jsonDecode(response.body);
-        final errMsg = body['error'] ?? 'Server error ${response.statusCode}';
+      Map<String, dynamic>? body;
+      try {
+        final decoded = jsonDecode(response.body);
+        if (decoded is Map<String, dynamic>) body = decoded;
+      } catch (_) {}
+
+      if (response.statusCode != 200 || body?['success'] != true) {
+        serverRejected = true;
+        final errMsg = body?['error']?.toString() ??
+            body?['message']?.toString() ??
+            'Server error ${response.statusCode}';
+        final errLower = errMsg.toLowerCase();
+        if (errLower.contains('already used') || errLower.contains('unique')) {
+          fetchRealtimeReceipts();
+          fetchNextSuggestedReceiptNo();
+        }
         throw Exception(errMsg);
       }
     } catch (e) {
       debugPrint('[API Post Failed]: $e');
-      rethrow;
+      if (serverRejected) rethrow;
+      throw Exception(_formatReceiptSubmitError(e));
     }
 
-    // Send simulated SMS notification (Page 5)
-    await SmsService.sendCustomerPaymentSms(newReceipt);
+    // ONLY AFTER server confirms save: update local master data, receipts, and audit log
+    for (final inv in selectedInvoices) {
+      final originalList = _customerInvoicesMap[draftCustomer!.code] ?? [];
+      final match = originalList.where((element) => element.invoiceNo == inv.invoiceNo);
+      if (match.isNotEmpty) {
+        final masterInv = match.first;
+        masterInv.outstandingBalance -= inv.allocatedAmount;
+        if (masterInv.outstandingBalance < 0.01) masterInv.outstandingBalance = 0.0;
+      }
+    }
+
+    _receipts.insert(0, newReceipt);
+    _auditLogs.insert(0, AuditLog(
+      id: 'AUD-${DateTime.now().millisecondsSinceEpoch}',
+      action: 'CREATE_RECEIPT',
+      referenceNo: newReceipt.manualReceiptNo,
+      collectorId: collectorId,
+      collectorName: collectorName,
+      details: 'Created receipt for ${newReceipt.customerName} - Rs. ${newReceipt.totalAmount} (${newReceipt.paymentMethodDisplay})',
+      timestamp: DateTime.now(),
+    ));
+
+    try {
+      await SmsService.sendCustomerPaymentSms(newReceipt);
+    } catch (smsErr) {
+      debugPrint('[SMS Notification Warning]: $smsErr');
+    }
 
     // Refresh live receipts
     fetchRealtimeReceipts();

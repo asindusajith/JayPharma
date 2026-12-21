@@ -820,8 +820,44 @@ class _PreviewPaymentScreenState extends State<PreviewPaymentScreen> {
     } catch (e) {
       if (mounted) {
         setState(() => _isSubmitting = false);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error: $e'), backgroundColor: AppTheme.dangerRed),
+        final errText = e.toString().replaceFirst(RegExp(r'^Exception:\s*'), '').trim();
+        await showDialog<void>(
+          context: context,
+          barrierDismissible: false,
+          builder: (ctx) => AlertDialog(
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            title: Row(
+              children: [
+                const Icon(Icons.error_outline_rounded, color: AppTheme.dangerRed, size: 24),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    lang == 'si' ? 'බිල්පත සුරැකීම අසාර්ථකයි' : 'Receipt Not Saved',
+                    style: GoogleFonts.inter(fontSize: 15.5, fontWeight: FontWeight.bold, color: AppTheme.dangerRed),
+                  ),
+                ),
+              ],
+            ),
+            content: Text(
+              errText.isNotEmpty
+                  ? errText
+                  : (lang == 'si'
+                      ? 'බිල්පත සර්වර් එකේ සුරැකුණේ හෝ print වුණේ නැත. කරුණාකර නැවත උත්සාහ කරන්න.'
+                      : 'Receipt was NOT saved on the server or printed. Please try again.'),
+              style: GoogleFonts.inter(fontSize: 13.5, height: 1.45, color: AppTheme.textDark),
+            ),
+            actions: [
+              ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppTheme.dangerRed,
+                  foregroundColor: Colors.white,
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                ),
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('OK'),
+              ),
+            ],
+          ),
         );
       }
     }

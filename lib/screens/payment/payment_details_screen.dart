@@ -1932,6 +1932,26 @@ class _PaymentDetailsScreenState extends State<PaymentDetailsScreen> {
               'Queued: Rs. ${NumberFormat('#,##0.00').format(queuedTotal)}  |  Current Form: Rs. ${NumberFormat('#,##0.00').format(currentAmt)}',
               style: GoogleFonts.inter(fontSize: 11, fontWeight: FontWeight.w600, color: AppTheme.primaryBlue),
             ),
+            if (currentAmt <= 0.01) ...[
+              const SizedBox(height: 6),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFFF7ED),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: const Color(0xFFFDBA74)),
+                ),
+                child: Text(
+                  'Please enter the amount for the current cheque above (currently Rs. 0.00).',
+                  style: GoogleFonts.inter(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    color: const Color(0xFFC2410C),
+                  ),
+                ),
+              ),
+            ],
           ],
         ],
       ),
